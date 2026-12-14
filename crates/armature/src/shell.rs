@@ -172,6 +172,16 @@ pub fn run<A: App>(app: A) -> Result<(), Error> {
         }));
         rx
     };
+    #[cfg(all(unix, not(any(target_os = "macos", target_os = "android", target_os = "ios"))))]
+    let schemes = {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let waker = event_loop.create_proxy();
+        crate::portal::watch_scheme(move |scheme| {
+            let _ = tx.send(scheme);
+            let _ = waker.send_event(());
+        });
+        rx
+    };
     startup_mark("app started");
     if let Ok(mut clipboard) = arboard::Clipboard::new() {
         ui.set_clipboard_reader(Box::new(move || clipboard.get_text().ok()));
@@ -194,6 +204,8 @@ pub fn run<A: App>(app: A) -> Result<(), Error> {
         hidden: false,
         unshown: cfg!(target_os = "windows"),
         show_pending: false,
+        drawn: false,
+        focused: false,
         shown_once: !cfg!(target_os = "windows"),
         early: Some(early),
         first: None,
@@ -206,6 +218,8 @@ pub fn run<A: App>(app: A) -> Result<(), Error> {
         menu: None,
         #[cfg(target_os = "macos")]
         menu_events,
+        #[cfg(all(unix, not(any(target_os = "macos", target_os = "android", target_os = "ios"))))]
+        schemes,
     };
     event_loop.run_app(&mut shell).map_err(Error::EventLoop)?;
     match shell.error {
@@ -256,6 +270,11 @@ struct Shell<A: App> {
     unshown: bool,
     /// The app wants the window seen and it has not been drawn for that yet.
     show_pending: bool,
+    /// Something has been drawn in the window, which is what puts one on
+    /// the screen on Wayland. See `leave_screen`.
+    drawn: bool,
+    /// The window has the keyboard.
+    focused: bool,
     /// The window has been in sight at least once. On Windows its glass and
     /// rounded corners wait for that: the compositor draws them for a window
     /// never yet shown, empty and at twice its place and size, as grey boxes
@@ -286,6 +305,9 @@ struct Shell<A: App> {
     menu: Option<(u64, muda::Menu)>,
     #[cfg(target_os = "macos")]
     menu_events: std::sync::mpsc::Receiver<String>,
+    /// The desktop's light or dark preference, each time it is told.
+    #[cfg(all(unix, not(any(target_os = "macos", target_os = "android", target_os = "ios"))))]
+    schemes: std::sync::mpsc::Receiver<Scheme>,
 }
 
 /// A resize in progress: the edge held, where the pointer grabbed it on the
@@ -354,11 +376,14 @@ fn scheme_of(t: winit::window::Theme) -> Scheme {
 }
 
 impl<A: App> Shell<A> {
-    fn create(&mut self, event_loop: &ActiveEventLoop) -> Result<(), Error> {
+    /// What the app's window is made with.
+    fn attributes(&self) -> winit::window::WindowAttributes {
         let s = &self.settings;
+        // Wayland: a window made again is the size the app last asked for.
+        let size = self.state.and_then(|s| s.size).unwrap_or(s.size);
         let mut attrs = Window::default_attributes()
             .with_title(self.ui.title())
-            .with_inner_size(LogicalSize::new(s.size.w as f64, s.size.h as f64))
+            .with_inner_size(LogicalSize::new(size.w as f64, size.h as f64))
             .with_transparent(true)
             .with_decorations(s.decorations == Decorations::System)
             .with_resizable(s.resizable)
@@ -390,6 +415,75 @@ impl<A: App> Shell<A> {
             use winit::platform::windows::WindowAttributesExtWindows;
             attrs = attrs.with_no_redirection_bitmap(true).with_skip_taskbar(s.skip_taskbar);
         }
+        attrs
+    }
+
+    /// Takes a window the app has hidden off the screen on Wayland, which
+    /// has no way to hide one: `set_visible` does nothing there. The window
+    /// is let go and one like it put in its place. A Wayland window is not
+    /// on the screen until something has been drawn in it, and nothing is
+    /// drawn for an app that is hidden, so the new one waits unseen until
+    /// the app wants to be seen again. To the compositor it is a new window.
+    #[cfg(all(unix, not(any(target_os = "macos", target_os = "android", target_os = "ios"))))]
+    fn leave_screen(&mut self, event_loop: &ActiveEventLoop) {
+        use winit::platform::wayland::ActiveEventLoopExtWayland;
+        if !self.drawn || self.close || self.state.is_none_or(|s| s.visible) || !event_loop.is_wayland() {
+            return;
+        }
+        // Told as any other system tells it, while the window is still there.
+        if self.captured {
+            self.captured = false;
+            self.dispatch(Event::PointerCaptureLost);
+        }
+        self.pointer = None;
+        self.dispatch(Event::PointerLeft);
+        // No key is let go over a window that is not there.
+        self.modifiers = ModifiersState::empty();
+        self.ui.set_modifiers(Modifiers::default());
+        if std::mem::take(&mut self.focused) {
+            self.dispatch(Event::WindowFocus(false));
+        }
+        // Being told of it, the app may have thought again.
+        if self.state.is_none_or(|s| s.visible) {
+            return;
+        }
+        let mut attrs = self.attributes();
+        let Some(gpu) = &mut self.gpu else { return };
+        if self.state.and_then(|s| s.size).is_none() {
+            attrs = attrs.with_inner_size(gpu.window.inner_size().to_logical::<f64>(gpu.window.scale_factor()));
+        }
+        mark("leaving the screen: a new window in the old one's place");
+        let made = event_loop.create_window(attrs).map_err(|e| e.to_string()).and_then(|w| {
+            let window = Arc::new(w);
+            gpu.instance.create_surface(window.clone()).map(|s| (window, s)).map_err(|e| e.to_string())
+        });
+        let (window, surface) = match made {
+            Ok(made) => made,
+            Err(e) => {
+                // Left as it is, and not tried again until it is next shown.
+                eprintln!("armature: could not take the window off the screen: {e}");
+                self.drawn = false;
+                return;
+            }
+        };
+        let size = window.inner_size();
+        (gpu.config.width, gpu.config.height) = (size.width.max(1), size.height.max(1));
+        surface.configure(gpu.renderer.device(), &gpu.config);
+        // The old surface goes before the window it draws on.
+        gpu.surface = surface;
+        gpu.window = window;
+        let scale = gpu.window.scale_factor() as f32;
+        // Nothing has been done to this window yet.
+        (self.drawn, self.hidden, self.owed, self.retry_at, self.first, self.resizing) = (false, false, false, None, None, None);
+        (self.glass, self.blur_strength, self.blur_attempts, self.state) = (None, None, 0, None);
+        self.ui.resize(Size::new(size.width as f32 / scale, size.height as f32 / scale));
+        self.ui.set_scale(scale);
+        self.report_frame();
+        self.sync_window();
+    }
+
+    fn create(&mut self, event_loop: &ActiveEventLoop) -> Result<(), Error> {
+        let attrs = self.attributes();
         startup_mark("resumed");
         mark(format!("making the window, visible {}", self.ui.window_state().visible && !self.unshown));
         let window = Arc::new(event_loop.create_window(attrs).map_err(|e| Error::Graphics(e.to_string()))?);
@@ -398,7 +492,7 @@ impl<A: App> Shell<A> {
         if let Some(t) = window.theme() {
             self.ui.set_system_scheme(scheme_of(t));
         }
-        if s.decorations == Decorations::Custom {
+        if self.settings.decorations == Decorations::Custom {
             // Whether the system rounds windows here, asked with the corners
             // this one has anyway; it is rounded when first shown. See `shown_once`.
             if step("corners") {
@@ -800,6 +894,7 @@ impl<A: App> Shell<A> {
         gpu.window.pre_present_notify();
         gpu.renderer.render(&scene, &view, gpu.target, gpu.config.width, gpu.config.height, scale);
         gpu.renderer.queue().present(frame);
+        self.drawn = true;
         if self.unshown {
             startup_mark("rendered and presented");
         }
@@ -885,8 +980,10 @@ impl<A: App> Shell<A> {
     }
 
     /// With custom decorations on Linux and Windows, the window edges resize.
+    /// A bare window has none: it draws what it is itself, and one over the
+    /// whole screen must not be resized by a press at the screen's edge.
     fn resize_edge(&self, p: Point) -> Option<ResizeEdge> {
-        if cfg!(target_os = "macos") || self.settings.decorations != Decorations::Custom || !self.settings.resizable {
+        if cfg!(target_os = "macos") || self.settings.decorations != Decorations::Custom || !self.settings.resizable || self.ui.window_state().bare {
             return None;
         }
         let gpu = self.gpu.as_ref()?;
@@ -1010,8 +1107,12 @@ impl<A: App> ApplicationHandler for Shell<A> {
         }
     }
 
-    fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
+    fn window_event(&mut self, event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
         let Some(gpu) = &mut self.gpu else { return };
+        // The last of what was said of a window let go: see `leave_screen`.
+        if gpu.window.id() != id {
+            return;
+        }
         let scale = gpu.window.scale_factor() as f32;
         match event {
             WindowEvent::CloseRequested => {
@@ -1057,6 +1158,7 @@ impl<A: App> ApplicationHandler for Shell<A> {
             }
             WindowEvent::Focused(f) => {
                 mark(if f { "system: focused" } else { "system: not focused" });
+                self.focused = f;
                 self.blur_strength = None;
                 self.blur_attempts = 0;
                 // The pointer is not kept from someone who has gone elsewhere.
@@ -1210,6 +1312,10 @@ impl<A: App> ApplicationHandler for Shell<A> {
             mark("system: asked to open again");
             self.ui.reopened();
         }
+        #[cfg(all(unix, not(any(target_os = "macos", target_os = "android", target_os = "ios"))))]
+        if let Some(scheme) = self.schemes.try_iter().last() {
+            self.ui.set_system_scheme(scheme);
+        }
         let now = Instant::now();
         let mut wake = self.ui.tick(now);
         if self.retry_at.is_some_and(|t| t <= now) {
@@ -1241,6 +1347,8 @@ impl<A: App> ApplicationHandler for Shell<A> {
             event_loop.exit();
             return;
         }
+        #[cfg(all(unix, not(any(target_os = "macos", target_os = "android", target_os = "ios"))))]
+        self.leave_screen(event_loop);
         event_loop.set_control_flow(match wake {
             Some(t) => ControlFlow::WaitUntil(t),
             None => ControlFlow::Wait,
