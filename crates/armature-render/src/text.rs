@@ -2,7 +2,8 @@ use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 use std::rc::Rc;
 
-use glyphon::{Attrs, Buffer, Family, FontSystem, Metrics, Shaping, Weight, Wrap};
+use glyphon::cosmic_text::skrifa::{self, MetadataProvider};
+use glyphon::{fontdb, Attrs, Buffer, Family, FontSystem, Metrics, Shaping, Weight, Wrap};
 
 use crate::geometry::{Point, Size};
 
@@ -169,8 +170,94 @@ struct Entry {
 pub struct TextSystem {
     pub(crate) fonts: FontSystem,
     names: Fonts,
+    /// The weight each family is drawn at, for each weight asked of it.
+    weights: HashMap<(FontFamily, bool, u16), u16>,
     cache: HashMap<u64, Vec<(Key, Entry)>>,
     frame: u64,
+}
+
+/// Families tried, in turn, for the system's sans-serif face when the
+/// system does not name one that is installed.
+const SANS: &[&str] = &[
+    "Noto Sans", "DejaVu Sans", "Liberation Sans", "Cantarell", "Ubuntu", "Roboto", "Inter", "FreeSans",
+    "Segoe UI", "Helvetica Neue", "Helvetica", "Arial",
+];
+/// The same, for the fixed-width face.
+const MONO: &[&str] = &[
+    "Noto Sans Mono", "DejaVu Sans Mono", "Liberation Mono", "Ubuntu Mono", "JetBrains Mono", "FreeMono",
+    "Cascadia Mono", "Consolas", "Menlo", "Courier New",
+];
+
+/// Whether any face of `family` is loaded.
+fn installed(db: &fontdb::Database, family: &str) -> bool {
+    db.faces().any(|f| f.families.iter().any(|(n, _)| n == family))
+}
+
+/// The family that fontconfig gives for `generic`, where there is one.
+fn fontconfig_match(generic: &str) -> Option<String> {
+    if !cfg!(all(unix, not(any(target_os = "macos", target_os = "ios", target_os = "android")))) {
+        return None;
+    }
+    let out = std::process::Command::new("fc-match")
+        .args(["--format=%{family[0]}", generic])
+        .stderr(std::process::Stdio::null())
+        .output()
+        .ok()?;
+    let name = String::from_utf8(out.stdout).ok()?.trim().to_owned();
+    (out.status.success() && !name.is_empty()).then_some(name)
+}
+
+/// Makes `generic` name an installed family. The text shaper's own default
+/// may be a family that is not on this machine, and then every string
+/// falls back font by font, to whichever face has each character: even
+/// the colour-emoji face, for spaces and digits.
+fn settle_generic(db: &mut fontdb::Database, family: Family<'_>, generic: &str, known: &[&str]) {
+    if installed(db, db.family_name(&family)) {
+        return;
+    }
+    let pick = fontconfig_match(generic)
+        .filter(|n| installed(db, n))
+        .or_else(|| known.iter().find(|n| installed(db, n)).map(|n| (*n).to_owned()));
+    if let Some(name) = pick {
+        match family {
+            Family::Monospace => db.set_monospace_family(name),
+            _ => db.set_sans_serif_family(name),
+        }
+    }
+}
+
+/// The weight nearest `want` that `family` has, chosen as CSS chooses
+/// it. The shaper uses a family only at a weight one of its faces has
+/// (or spans, for a variable face): at any other it passes over the
+/// family for fallback fonts, and draws text in whatever has the glyphs.
+fn nearest_weight(db: &fontdb::Database, family: &str, want: u16) -> u16 {
+    let mut have = Vec::new();
+    for face in db.faces().filter(|f| f.families.iter().any(|(n, _)| n == family)) {
+        let w = face.weight.0;
+        let spans = || {
+            db.with_face_data(face.id, |data, index| {
+                let font = skrifa::FontRef::from_index(data, index).ok()?;
+                let axis = font.axes().get_by_tag(skrifa::Tag::new(b"wght"))?;
+                Some(f32::from(want) >= axis.min_value() && f32::from(want) <= axis.max_value())
+            })
+            .flatten()
+            .unwrap_or(false)
+        };
+        if w == want || spans() {
+            return want;
+        }
+        have.push(w);
+    }
+    let below = || have.iter().copied().filter(|&w| w < want).max();
+    let above = || have.iter().copied().filter(|&w| w > want).min();
+    let pick = if (400..=500).contains(&want) {
+        have.iter().copied().filter(|&w| w > want && w <= 500).min().or_else(below).or_else(above)
+    } else if want < 400 {
+        below().or_else(above)
+    } else {
+        above().or_else(below)
+    };
+    pick.unwrap_or(want)
 }
 
 impl TextSystem {
@@ -187,7 +274,31 @@ impl TextSystem {
         if !names.mono.is_empty() {
             db.set_monospace_family(names.mono.clone());
         }
-        Self { fonts, names, cache: HashMap::new(), frame: 0 }
+        if names.sans.is_empty() {
+            settle_generic(db, Family::SansSerif, "sans-serif", SANS);
+        }
+        if names.mono.is_empty() {
+            settle_generic(db, Family::Monospace, "monospace", MONO);
+        }
+        Self { fonts, names, weights: HashMap::new(), cache: HashMap::new(), frame: 0 }
+    }
+
+    /// The weight to ask the shaper for, so that `family` is drawn in
+    /// its own face: see [`nearest_weight`].
+    fn weight(&mut self, family: FontFamily, mono: bool, want: u16) -> Weight {
+        let names = &self.names;
+        let db = self.fonts.db();
+        let w = *self.weights.entry((family, mono, want)).or_insert_with(|| {
+            let generic = match family {
+                _ if mono => Family::Monospace,
+                FontFamily::Sans => Family::SansSerif,
+                FontFamily::Mono => Family::Monospace,
+                FontFamily::Icons if names.icons.is_empty() => Family::SansSerif,
+                FontFamily::Icons => Family::Name(&names.icons),
+            };
+            nearest_weight(db, db.family_name(&generic), want)
+        });
+        Weight(w)
     }
 
     /// Shapes `text`, wrapping at `max_width` when given.
@@ -234,6 +345,15 @@ impl TextSystem {
             }
 
         let line_height = (style.size * style.line_height).round();
+        // Every weight a span may ask for: plain, bold, fixed-width, both.
+        let bold = style.weight.max(400) + 300;
+        let weights = [
+            self.weight(style.family, false, style.weight),
+            self.weight(style.family, false, bold),
+            self.weight(style.family, true, style.weight),
+            self.weight(style.family, true, bold),
+        ];
+        let weight = weights[0];
         let mut buffer = Buffer::new(&mut self.fonts, Metrics::new(style.size, line_height));
         let family = match style.family {
             FontFamily::Sans => Family::SansSerif,
@@ -243,7 +363,7 @@ impl TextSystem {
         };
         let attrs = Attrs::new()
             .family(family)
-            .weight(Weight(style.weight))
+            .weight(weight)
             .letter_spacing(style.letter_spacing / style.size.max(1.0));
         let width = max_width.filter(|w| w.is_finite());
         buffer.set_wrap(if width.is_some() { Wrap::WordOrGlyph } else { Wrap::None });
@@ -256,9 +376,7 @@ impl TextSystem {
                 let t = &text[at..at + len];
                 at += len;
                 let mut a = if rgba[3] == 0 { attrs.clone() } else { attrs.clone().color(glyphon::Color::rgba(rgba[0], rgba[1], rgba[2], rgba[3])) };
-                if manner & 1 != 0 {
-                    a = a.weight(Weight(style.weight.max(400) + 300));
-                }
+                a = a.weight(weights[usize::from(manner & 1 != 0) | usize::from(manner & 4 != 0) << 1]);
                 if manner & 2 != 0 {
                     a = a.style(glyphon::Style::Italic);
                 }
@@ -296,5 +414,78 @@ impl TextSystem {
             bucket.retain(|(_, e)| frame - e.last_used < 120);
             !bucket.is_empty()
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The family of the face each glyph of `text` is drawn with.
+    fn faces(text: &mut TextSystem, s: &str, style: &TextStyle) -> Vec<String> {
+        let layout = text.layout(s, style, None);
+        let db = text.fonts.db();
+        let mut seen: Vec<String> = Vec::new();
+        for run in layout.buffer.layout_runs() {
+            for g in run.glyphs {
+                let name = db.face(g.font_id).map_or_else(String::new, |f| f.families[0].0.clone());
+                if !seen.contains(&name) {
+                    seen.push(name);
+                }
+            }
+        }
+        seen
+    }
+
+    const SAMPLE: &str = "North wall Step 1 0:58 #*";
+
+    #[test]
+    fn a_weight_the_family_lacks_is_drawn_in_its_nearest() {
+        let text = TextSystem::new(Fonts::system());
+        let db = text.fonts.db();
+        assert_eq!(nearest_weight(db, "no such family", 450), 450);
+        let Some(family) = SANS.iter().find(|n| installed(db, n)) else { return };
+        for want in [100, 400, 450, 500, 600, 800, 900] {
+            let got = nearest_weight(db, family, want);
+            let has = db.faces().any(|f| f.families.iter().any(|(n, _)| n == family) && f.weight.0 == got);
+            assert!(has || got == want, "{family} {want} -> {got}");
+        }
+    }
+
+    /// Text in the system's face comes from one face at every weight:
+    /// not word by word from whatever has each character, and never the
+    /// colour-emoji face for spaces and digits.
+    #[test]
+    fn system_text_stays_in_one_face() {
+        let mut text = TextSystem::new(Fonts::system());
+        if text.fonts.db().is_empty() {
+            return;
+        }
+        for weight in [300, 400, 500, 600, 700, 800] {
+            for family in [FontFamily::Sans, FontFamily::Mono] {
+                let style = TextStyle { weight, family, ..TextStyle::default() };
+                let got = faces(&mut text, SAMPLE, &style);
+                assert_eq!(got.len(), 1, "{family:?} at {weight}: {got:?}");
+                assert!(!got[0].contains("Emoji"), "{family:?} at {weight}: {got:?}");
+            }
+        }
+    }
+
+    /// A family the app brings, at weights it has no face for.
+    #[test]
+    fn a_bundled_family_stays_in_its_face() {
+        let Ok(data) = std::fs::read("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf") else { return };
+        let fonts = Fonts { data: vec![data.into()], sans: "DejaVu Sans".into(), ..Fonts::default() };
+        let mut text = TextSystem::new(fonts);
+        for weight in [400, 500, 600] {
+            let style = TextStyle { weight, ..TextStyle::default() };
+            assert_eq!(faces(&mut text, SAMPLE, &style), ["DejaVu Sans"], "at {weight}");
+        }
+        let spans = [Span::plain("Step "), Span { text: "1", bold: true, ..Span::default() }, Span { text: " 0:58", mono: true, ..Span::default() }];
+        let layout = text.layout_rich(&spans, &TextStyle::default(), None);
+        let db = text.fonts.db();
+        for g in layout.buffer.layout_runs().flat_map(|r| r.glyphs.iter()) {
+            assert!(!db.face(g.font_id).unwrap().post_script_name.contains("Emoji"));
+        }
     }
 }
