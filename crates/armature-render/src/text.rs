@@ -207,6 +207,32 @@ fn fontconfig_match(generic: &str) -> Option<String> {
     (out.status.success() && !name.is_empty()).then_some(name)
 }
 
+/// The loaded family an app means by `name`. Font files are not always
+/// named as their family: files cut from a variable font can keep the
+/// name of its default instance, "Manrope ExtraLight" for each weight
+/// of Manrope. A family that no face has is then read as the family of
+/// the app's own faces (`own`) that begins with `name`, the shortest if
+/// there are several; with none, the name is dropped, and the system's
+/// face is used instead, so that text does not fall back font by font.
+fn resolve_family(db: &fontdb::Database, own: &[fontdb::ID], name: &str) -> String {
+    if name.is_empty() || installed(db, name) {
+        return name.to_owned();
+    }
+    let found = own
+        .iter()
+        .filter_map(|&id| db.face(id))
+        .flat_map(|f| f.families.iter().map(|(n, _)| n))
+        .filter(|n| n.strip_prefix(name).is_some_and(|rest| rest.starts_with(' ')))
+        .min_by_key(|n| n.len());
+    match found {
+        Some(n) => n.clone(),
+        None => {
+            eprintln!("armature: no font of the family {name:?} is loaded; using the system's");
+            String::new()
+        }
+    }
+}
+
 /// Makes `generic` name an installed family. The text shaper's own default
 /// may be a family that is not on this machine, and then every string
 /// falls back font by font, to whichever face has each character: even
@@ -265,8 +291,12 @@ impl TextSystem {
     pub fn new(mut names: Fonts) -> Self {
         let mut fonts = FontSystem::new();
         let db = fonts.db_mut();
+        let mut own = Vec::new();
         for data in std::mem::take(&mut names.data) {
-            db.load_font_data(data.into_owned());
+            own.extend(db.load_font_source(fontdb::Source::Binary(std::sync::Arc::new(data.into_owned()))));
+        }
+        for name in [&mut names.sans, &mut names.mono, &mut names.icons] {
+            *name = resolve_family(db, &own, name);
         }
         if !names.sans.is_empty() {
             db.set_sans_serif_family(names.sans.clone());
@@ -486,6 +516,23 @@ mod tests {
         let db = text.fonts.db();
         for g in layout.buffer.layout_runs().flat_map(|r| r.glyphs.iter()) {
             assert!(!db.face(g.font_id).unwrap().post_script_name.contains("Emoji"));
+        }
+    }
+
+    /// Files cut from a variable font can carry its default instance's
+    /// name, so the family the app names is found by the start of it.
+    #[test]
+    fn a_family_is_found_by_the_start_of_its_name() {
+        let Ok(data) = std::fs::read("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf") else { return };
+        let fonts = Fonts { data: vec![data.into()], sans: "DejaVu".into(), ..Fonts::default() };
+        let mut text = TextSystem::new(fonts);
+        assert_eq!(text.names.sans, "DejaVu Sans");
+        assert_eq!(faces(&mut text, SAMPLE, &TextStyle::default()), ["DejaVu Sans"]);
+        // Nothing of it at all: the system's face, not a face per character.
+        let mut text = TextSystem::new(Fonts { sans: "No Such Family".into(), ..Fonts::default() });
+        if !text.fonts.db().is_empty() {
+            let got = faces(&mut text, SAMPLE, &TextStyle::default());
+            assert_eq!(got.len(), 1, "{got:?}");
         }
     }
 }
