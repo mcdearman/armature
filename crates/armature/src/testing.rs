@@ -18,6 +18,7 @@ pub struct Harness<A: App> {
     size: Size,
     clock: Instant,
     clipboard: Rc<RefCell<Option<String>>>,
+    fingers: crate::touch::Fingers,
 }
 
 impl<A: App> Harness<A> {
@@ -31,7 +32,7 @@ impl<A: App> Harness<A> {
         ui.start(std::sync::Arc::new(|| {}));
         ui.set_scale(1.0);
         ui.graphics(&crate::Graphics::of(renderer.device(), renderer.queue()));
-        Ok(Self { ui, renderer, size, clock: Instant::now(), clipboard })
+        Ok(Self { ui, renderer, size, clock: Instant::now(), clipboard, fingers: Default::default() })
     }
 
     pub fn app(&self) -> &A {
@@ -129,6 +130,74 @@ impl<A: App> Harness<A> {
 
     pub fn set_clipboard(&mut self, text: &str) {
         *self.clipboard.borrow_mut() = Some(text.to_owned());
+    }
+
+    /// Hands the app a message, as a widget or a [`Proxy`](crate::Proxy)
+    /// would: for a test that drives the app from outside its interface.
+    pub fn send(&mut self, message: A::Message) {
+        self.ui.send(message);
+        self.ui.refresh(self.renderer.text());
+    }
+
+    /// Lays the view out in `area` rather than the whole window, as a phone
+    /// does to keep it clear of the status bar and the keyboard: see
+    /// [`Ui::set_safe_area`].
+    pub fn set_safe_area(&mut self, area: Option<crate::Rect>) {
+        self.ui.set_safe_area(area);
+        self.ui.refresh(self.renderer.text());
+    }
+
+    /// Draws the window as a phone's: no title bar, no rounded corners.
+    pub fn set_full_screen(&mut self, full: bool) {
+        self.ui.set_full_screen(full);
+        self.ui.refresh(self.renderer.text());
+    }
+
+    /// Whether a keyboard on the screen would be showing: a widget that
+    /// takes text has focus.
+    pub fn wants_text(&self) -> bool {
+        self.ui.wants_text()
+    }
+
+    /// Puts finger `id` down at `p`, as on a touch screen.
+    pub fn finger_down(&mut self, id: u64, p: Point) {
+        self.finger(id, crate::touch::Phase::Started, p);
+    }
+
+    /// Moves finger `id`, which is down, to `p`.
+    pub fn finger_move(&mut self, id: u64, p: Point) {
+        self.finger(id, crate::touch::Phase::Moved, p);
+    }
+
+    /// Lifts finger `id` at `p`.
+    pub fn finger_up(&mut self, id: u64, p: Point) {
+        self.finger(id, crate::touch::Phase::Ended, p);
+    }
+
+    /// A finger put down at `p` and lifted again.
+    pub fn tap(&mut self, p: Point) {
+        self.finger_down(0, p);
+        self.finger_up(0, p);
+    }
+
+    /// A finger put down at `from`, drawn to `to` in `steps` moves `gap`
+    /// apart, and lifted there.
+    pub fn swipe(&mut self, from: Point, to: Point, steps: u32, gap: Duration) {
+        self.finger_down(0, from);
+        for i in 1..=steps.max(1) {
+            let t = i as f32 / steps.max(1) as f32;
+            std::thread::sleep(gap);
+            self.finger_move(0, Point::new(from.x + (to.x - from.x) * t, from.y + (to.y - from.y) * t));
+        }
+        self.finger_up(0, to);
+    }
+
+    fn finger(&mut self, id: u64, phase: crate::touch::Phase, p: Point) {
+        self.ui.set_touch(true);
+        for e in self.fingers.touch(id, phase, p) {
+            self.event(e);
+        }
+        self.ui.set_touch(false);
     }
 
     pub fn move_to(&mut self, p: Point) {

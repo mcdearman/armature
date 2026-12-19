@@ -15,6 +15,8 @@ use crate::app::{App, Decorations, Scheme};
 use crate::core::{CursorIcon, ResizeEdge, WindowRequest};
 use crate::event::{Event, Key, KeyEvent, Modifiers, PointerButton};
 use crate::runtime::Ui;
+use crate::clipboard::Clipboard;
+use crate::touch::{Fingers, Phase};
 
 /// Errors that stop an application from starting.
 #[derive(Debug)]
@@ -60,9 +62,56 @@ pub fn on_menu_chosen(heard: impl Fn(&str) + Send + Sync + 'static) {
     let _ = OTHER_MENUS.set(Box::new(heard));
 }
 
+/// The activity an Android app is started in, which `android_main` is
+/// handed: see [`run_in`].
+#[cfg(target_os = "android")]
+pub use winit::platform::android::activity::AndroidApp;
+
 /// Opens a window and runs `app` until it closes.
+///
+/// On Android the window is the activity's, which must be known first:
+/// use [`run_in`] there.
 pub fn run<A: App>(app: A) -> Result<(), Error> {
-    let event_loop = EventLoop::new().map_err(Error::EventLoop)?;
+    #[cfg(target_os = "android")]
+    {
+        use winit::platform::android::EventLoopBuilderExtAndroid;
+        let activity = crate::android::activity().ok_or_else(|| Error::Graphics("on Android, an app is run in its activity, with `run_in`".into()))?;
+        let event_loop = EventLoop::builder().with_android_app(activity).build().map_err(Error::EventLoop)?;
+        run_on(event_loop, app)
+    }
+    #[cfg(not(target_os = "android"))]
+    run_on(EventLoop::new().map_err(Error::EventLoop)?, app)
+}
+
+/// Runs `app` in the Android activity it was started in, until the
+/// activity ends. The library's `android_main` is handed the activity:
+///
+/// ```ignore
+/// #[unsafe(no_mangle)]
+/// fn android_main(activity: armature::AndroidApp) {
+///     armature::run_in(activity, MyApp::default()).unwrap();
+/// }
+/// ```
+///
+/// The window is the screen, drawn with no title bar and no rounded
+/// corners, and the view is laid out clear of the status bar and the soft
+/// keyboard. Fingers are the pointer (see [`Cx::touch`](crate::Cx::touch)),
+/// the soft keyboard comes up while a widget that takes text has focus, and
+/// the clipboard is the system's. When the app is put away Android takes
+/// its window: nothing is drawn until it is brought back, and the graphics
+/// device and everything on it are kept meanwhile.
+///
+/// This returns when the activity ends. winit makes one event loop in a
+/// process and no more, and Android may start the library again in the
+/// same process for a new activity, so `android_main` should end the
+/// process once this returns (`std::process::exit(0)`).
+#[cfg(target_os = "android")]
+pub fn run_in<A: App>(activity: AndroidApp, app: A) -> Result<(), Error> {
+    crate::android::started_in(activity);
+    run(app)
+}
+
+fn run_on<A: App>(event_loop: EventLoop<()>, app: A) -> Result<(), Error> {
     let settings = app.window();
     let mut ui = Ui::new(app, settings.size, Scheme::Light);
     let waker = event_loop.create_proxy();
@@ -92,9 +141,11 @@ pub fn run<A: App>(app: A) -> Result<(), Error> {
         }));
         rx
     };
-    if let Ok(mut clipboard) = arboard::Clipboard::new() {
-        ui.set_clipboard_reader(Box::new(move || clipboard.get_text().ok()));
+    if let Some(mut clipboard) = Clipboard::new() {
+        ui.set_clipboard_reader(Box::new(move || clipboard.get_text()));
     }
+    #[cfg(target_os = "android")]
+    ui.set_full_screen(true);
     let mut shell = Shell {
         ui,
         settings,
@@ -102,7 +153,7 @@ pub fn run<A: App>(app: A) -> Result<(), Error> {
         error: None,
         modifiers: ModifiersState::empty(),
         pointer: None,
-        clipboard: arboard::Clipboard::new().ok(),
+        clipboard: Clipboard::new(),
         glass: None,
         close: false,
         blur_strength: None,
@@ -114,6 +165,13 @@ pub fn run<A: App>(app: A) -> Result<(), Error> {
         state: None,
         resizing: None,
         dropped: vec![],
+        fingers: Fingers::default(),
+        away: false,
+        keyboard: false,
+        #[cfg(target_os = "android")]
+        visible: None,
+        #[cfg(target_os = "android")]
+        look_until: None,
         #[cfg(target_os = "macos")]
         menu: None,
         #[cfg(target_os = "macos")]
@@ -129,7 +187,8 @@ pub fn run<A: App>(app: A) -> Result<(), Error> {
 struct Gpu {
     // Field order matters: the surface must drop before the window.
     renderer: Renderer,
-    surface: wgpu::Surface<'static>,
+    /// None while the app is put away and the window has gone.
+    surface: Option<wgpu::Surface<'static>>,
     config: wgpu::SurfaceConfiguration,
     target: SurfaceTarget,
     instance: wgpu::Instance,
@@ -143,7 +202,7 @@ struct Shell<A: App> {
     error: Option<Error>,
     modifiers: ModifiersState,
     pointer: Option<Point>,
-    clipboard: Option<arboard::Clipboard>,
+    clipboard: Option<Clipboard>,
     /// Glass state last applied to the window: enabled and corner radius.
     glass: Option<(bool, f32)>,
     close: bool,
@@ -168,6 +227,20 @@ struct Shell<A: App> {
     resizing: Option<ManualResize>,
     /// Files let go over the window, gathered until the batch is complete.
     dropped: Vec<std::path::PathBuf>,
+    /// The fingers on a touch screen.
+    fingers: Fingers,
+    /// The app is put away, as on a phone, and has no surface to draw on.
+    away: bool,
+    /// The soft keyboard was last asked to show.
+    keyboard: bool,
+    /// The part of the window not covered by the system's bars or the
+    /// keyboard, in physical pixels, as last found.
+    #[cfg(target_os = "android")]
+    visible: Option<(i32, i32, i32, i32)>,
+    /// Until when to keep looking at what covers the window, while the
+    /// keyboard slides in or out.
+    #[cfg(target_os = "android")]
+    look_until: Option<Instant>,
     /// The system menu bar as last built, and what it was built from.
     #[cfg(target_os = "macos")]
     menu: Option<(u64, muda::Menu)>,
@@ -196,13 +269,18 @@ impl<A: App> Shell<A> {
         let s = &self.settings;
         let mut attrs = Window::default_attributes()
             .with_title(self.ui.title())
-            .with_inner_size(LogicalSize::new(s.size.w as f64, s.size.h as f64))
             .with_transparent(true)
             .with_decorations(s.decorations == Decorations::System)
             .with_resizable(s.resizable)
             // An app that starts in the background never flashes a window.
             .with_visible(self.ui.window_state().visible);
-        if let Some(m) = s.min_size {
+        // On a phone the window is the screen.
+        if !cfg!(target_os = "android") {
+            attrs = attrs.with_inner_size(LogicalSize::new(s.size.w as f64, s.size.h as f64));
+        }
+        if let Some(m) = s.min_size
+            && !cfg!(target_os = "android")
+        {
             attrs = attrs.with_min_inner_size(LogicalSize::new(m.w as f64, m.h as f64));
         }
         #[cfg(all(unix, not(target_os = "macos"), not(target_os = "android"), not(target_os = "ios")))]
@@ -290,7 +368,7 @@ impl<A: App> Shell<A> {
         self.ui.graphics(&crate::app::Graphics::of(&device, &queue));
         self.gpu = Some(Gpu {
             renderer: Renderer::new(device, queue, self.ui.app().fonts()),
-            surface,
+            surface: Some(surface),
             config,
             target: SurfaceTarget { format, unpremultiply },
             instance,
@@ -450,7 +528,7 @@ impl<A: App> Shell<A> {
     fn can_draw(&self) -> bool {
         // A window the app has hidden gets no frames, so asking for one
         // would never be satisfied and the loop would spin.
-        !self.hidden && self.retry_at.is_none() && self.state.is_none_or(|s| s.visible)
+        !self.hidden && !self.away && self.retry_at.is_none() && self.state.is_none_or(|s| s.visible)
     }
 
     /// Tells the app where its window is on the screen.
@@ -469,11 +547,12 @@ impl<A: App> Shell<A> {
     }
 
     fn render(&mut self) {
-        if self.hidden || self.state.is_some_and(|s| !s.visible) {
+        if self.hidden || self.away || self.state.is_some_and(|s| !s.visible) {
             return;
         }
         let Some(gpu) = &mut self.gpu else { return };
-        let frame = match gpu.surface.get_current_texture() {
+        let Some(surface) = &mut gpu.surface else { return };
+        let frame = match surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(f) => f,
             status @ (wgpu::CurrentSurfaceTexture::Timeout | wgpu::CurrentSurfaceTexture::Occluded) => {
                 // Asking again at once would loop at full speed while the window
@@ -483,16 +562,16 @@ impl<A: App> Shell<A> {
                 return;
             }
             wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Suboptimal(_) => {
-                gpu.surface.configure(gpu.renderer.device(), &gpu.config);
+                surface.configure(gpu.renderer.device(), &gpu.config);
                 gpu.window.request_redraw();
                 return;
             }
             wgpu::CurrentSurfaceTexture::Lost => {
                 match gpu.instance.create_surface(gpu.window.clone()) {
-                    Ok(s) => gpu.surface = s,
+                    Ok(s) => *surface = s,
                     Err(e) => eprintln!("armature: could not recreate surface: {e}"),
                 }
-                gpu.surface.configure(gpu.renderer.device(), &gpu.config);
+                surface.configure(gpu.renderer.device(), &gpu.config);
                 gpu.window.request_redraw();
                 return;
             }
@@ -515,7 +594,7 @@ impl<A: App> Shell<A> {
         // Widgets may copy while laying out (for example Vim yanks).
         if let Some(t) = self.ui.take_clipboard()
             && let Some(c) = &mut self.clipboard {
-                let _ = c.set_text(t);
+                c.set_text(t);
             }
         self.sync_blur_strength();
     }
@@ -573,7 +652,7 @@ impl<A: App> Shell<A> {
         }
         if let Some(t) = self.ui.take_clipboard()
             && let Some(c) = &mut self.clipboard {
-                let _ = c.set_text(t);
+                c.set_text(t);
             }
         gpu.window.set_cursor(cursor_icon(self.ui.cursor()));
         self.sync_window();
@@ -585,6 +664,115 @@ impl<A: App> Shell<A> {
         if drag_began {
             self.pointer = None;
             self.dispatch(Event::PointerLeft);
+        }
+    }
+
+    /// Back from being put away, with a new window to draw on.
+    fn brought_back(&mut self) {
+        let Some(gpu) = &mut self.gpu else { return };
+        if gpu.surface.is_some() {
+            return;
+        }
+        match gpu.instance.create_surface(gpu.window.clone()) {
+            Ok(surface) => {
+                let size = gpu.window.inner_size();
+                gpu.config.width = size.width.max(1);
+                gpu.config.height = size.height.max(1);
+                surface.configure(gpu.renderer.device(), &gpu.config);
+                gpu.surface = Some(surface);
+                let scale = gpu.window.scale_factor() as f32;
+                self.ui.resize(Size::new(size.width as f32 / scale, size.height as f32 / scale));
+            }
+            Err(e) => {
+                #[cfg(target_os = "android")]
+                log::error!("armature: no surface for the window that came back: {e}");
+                #[cfg(not(target_os = "android"))]
+                eprintln!("armature: no surface for the window that came back: {e}");
+            }
+        }
+        self.away = false;
+        self.retry_at = None;
+        #[cfg(target_os = "android")]
+        {
+            self.visible = None;
+        }
+        self.after_input();
+        if let Some(gpu) = &self.gpu {
+            gpu.window.request_redraw();
+        }
+    }
+
+    /// Fingers on a touch screen, as the pointer.
+    fn touch(&mut self, touch: winit::event::Touch, scale: f32) {
+        use winit::event::TouchPhase;
+        let pos = Point::new(touch.location.x as f32 / scale, touch.location.y as f32 / scale);
+        let phase = match touch.phase {
+            TouchPhase::Started => Phase::Started,
+            TouchPhase::Moved => Phase::Moved,
+            TouchPhase::Ended => Phase::Ended,
+            TouchPhase::Cancelled => Phase::Cancelled,
+        };
+        self.ui.set_touch(true);
+        for e in self.fingers.touch(touch.id, phase, pos) {
+            match &e {
+                Event::PointerMoved { pos } => self.pointer = Some(*pos),
+                Event::PointerLeft => self.pointer = None,
+                _ => {}
+            }
+            self.dispatch(e);
+        }
+        // The keyboard may have been put away by the system (Back does)
+        // while the field kept focus; a tap on it brings it back.
+        #[cfg(target_os = "android")]
+        if phase == Phase::Started && self.ui.wants_text() {
+            crate::android::show_keyboard(true);
+            self.keyboard = true;
+            self.look_until = Some(Instant::now() + Duration::from_secs(1));
+        }
+    }
+
+    /// Shows the soft keyboard while a widget that takes text has focus,
+    /// and lays the view out clear of whatever covers the window. Returns
+    /// when to look again, while the keyboard is moving.
+    #[cfg(target_os = "android")]
+    fn sync_screen(&mut self, now: Instant) -> Option<Instant> {
+        if self.away {
+            return None;
+        }
+        let Some(gpu) = &self.gpu else { return None };
+        let want = self.ui.wants_text();
+        if want != self.keyboard {
+            self.keyboard = want;
+            crate::android::show_keyboard(want);
+            self.look_until = Some(now + Duration::from_secs(1));
+        }
+        match crate::android::visible_frame() {
+            Ok(v) if self.visible != Some(v) => {
+                self.visible = Some(v);
+                let (w, h) = (gpu.config.width as i32, gpu.config.height as i32);
+                let (l, t, r, b) = (v.0.max(0), v.1.max(0), v.2.min(w), v.3.min(h));
+                let scale = gpu.window.scale_factor() as f32;
+                let area = (r - l > 0 && b - t > 0 && (l, t, r, b) != (0, 0, w, h))
+                    .then(|| armature_render::Rect::new(l as f32 / scale, t as f32 / scale, (r - l) as f32 / scale, (b - t) as f32 / scale));
+                self.ui.set_safe_area(area);
+                if self.ui.needs_redraw() && self.can_draw() {
+                    gpu.window.request_redraw();
+                }
+            }
+            Ok(_) => {}
+            Err(e) => {
+                if self.visible.is_none() {
+                    log::warn!("armature: cannot tell what covers the window: {e}");
+                    self.visible = Some((0, 0, i32::MAX, i32::MAX));
+                }
+            }
+        }
+        match self.look_until {
+            Some(t) if t > now => Some((now + Duration::from_millis(100)).min(t)),
+            _ => {
+                self.look_until = None;
+                None
+            }
         }
     }
 
@@ -696,6 +884,7 @@ impl<A: App> ApplicationHandler for Shell<A> {
 
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if self.gpu.is_some() {
+            self.brought_back();
             return;
         }
         // Launched: from here on, a click on the Dock icon is heard.
@@ -710,6 +899,19 @@ impl<A: App> ApplicationHandler for Shell<A> {
             self.error = Some(e);
             event_loop.exit();
         }
+    }
+
+    fn suspended(&mut self, _event_loop: &ActiveEventLoop) {
+        // Put away, as on a phone: the window is going, and what is drawn
+        // on it must be let go of before it goes. The device stays.
+        let Some(gpu) = &mut self.gpu else { return };
+        gpu.surface = None;
+        self.away = true;
+        // Fingers down as it went are not down when it comes back.
+        for e in self.fingers.clear() {
+            self.dispatch(e);
+        }
+        self.keyboard = false;
     }
 
     fn device_event(&mut self, _event_loop: &ActiveEventLoop, _id: winit::event::DeviceId, event: winit::event::DeviceEvent) {
@@ -737,7 +939,9 @@ impl<A: App> ApplicationHandler for Shell<A> {
             WindowEvent::Resized(size) => {
                 gpu.config.width = size.width.max(1);
                 gpu.config.height = size.height.max(1);
-                gpu.surface.configure(gpu.renderer.device(), &gpu.config);
+                if let Some(surface) = &gpu.surface {
+                    surface.configure(gpu.renderer.device(), &gpu.config);
+                }
                 self.ui.resize(Size::new(size.width as f32 / scale, size.height as f32 / scale));
                 self.ui.set_maximized(gpu.window.is_maximized());
                 gpu.window.request_redraw();
@@ -812,6 +1016,7 @@ impl<A: App> ApplicationHandler for Shell<A> {
             }
             WindowEvent::CursorMoved { position: PhysicalPosition { x, y }, .. } => {
                 let p = Point::new(x as f32 / scale, y as f32 / scale);
+                self.ui.set_touch(false);
                 self.pointer = Some(p);
                 self.dispatch(Event::PointerMoved { pos: p });
                 if let (Some(edge), Some(gpu)) = (self.resize_edge(p), &self.gpu) {
@@ -829,6 +1034,7 @@ impl<A: App> ApplicationHandler for Shell<A> {
             }
             WindowEvent::MouseInput { state, button, .. } => {
                 let Some(pos) = self.pointer else { return };
+                self.ui.set_touch(false);
                 let button = match button {
                     MouseButton::Left => PointerButton::Primary,
                     MouseButton::Right => PointerButton::Secondary,
@@ -866,7 +1072,7 @@ impl<A: App> ApplicationHandler for Shell<A> {
                 let modifiers = self.modifiers();
                 let key = map_key(&event.logical_key);
                 if modifiers.command() && key == Key::Character("v".into()) {
-                    let text = self.clipboard.as_mut().and_then(|c| c.get_text().ok());
+                    let text = self.clipboard.as_mut().and_then(|c| c.get_text());
                     self.ui.set_clipboard(text);
                 }
                 self.dispatch(Event::Key(KeyEvent {
@@ -878,6 +1084,9 @@ impl<A: App> ApplicationHandler for Shell<A> {
                 }));
             }
             WindowEvent::Ime(winit::event::Ime::Commit(t)) => self.dispatch(Event::Ime(t)),
+            // Where a touch screen is the pointer. Desktop systems that have
+            // one also move the mouse for it, which is heard instead.
+            WindowEvent::Touch(touch) if cfg!(any(target_os = "android", target_os = "ios")) => self.touch(touch, scale),
             _ => {}
         }
         if self.close {
@@ -913,6 +1122,10 @@ impl<A: App> ApplicationHandler for Shell<A> {
                 gpu.window.request_redraw();
             }
         if let Some(t) = self.retry_at.filter(|_| !self.hidden) {
+            wake = Some(wake.map_or(t, |w| w.min(t)));
+        }
+        #[cfg(target_os = "android")]
+        if let Some(t) = self.sync_screen(now) {
             wake = Some(wake.map_or(t, |w| w.min(t)));
         }
         // Out of sight, no frame is drawn; an app that wants to go on all the

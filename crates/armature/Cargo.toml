@@ -10,10 +10,20 @@ cc = "1"
 
 [dependencies]
 armature-render.workspace = true
-arboard = { version = "3.6.1", default-features = false, features = ["wayland-data-control"] }
 winit = "0.30"
 pollster = "1.0.1"
 regex = "1.13.1"
+
+# The system clipboard. Android has none that arboard reaches: there it is
+# the activity's ClipboardManager, through JNI.
+[target.'cfg(not(target_os = "android"))'.dependencies]
+arboard = { version = "3.6.1", default-features = false, features = ["wayland-data-control"] }
+
+[target.'cfg(target_os = "android")'.dependencies]
+winit = { version = "0.30", features = ["android-native-activity"] }
+jni = "0.21"
+ndk-context = "0.1"
+log = "0.4"
 
 [target.'cfg(any(target_os = "windows", target_os = "macos"))'.dependencies]
 window-vibrancy = "0.8.1"
