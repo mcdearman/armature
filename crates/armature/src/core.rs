@@ -298,6 +298,8 @@ pub(crate) struct RuntimeState {
     pub scale: f32,
     /// Something being dragged from one widget to another: see `Cx::start_drag`.
     pub drag: Option<Box<dyn std::any::Any>>,
+    /// The pointer events being handed round come from a finger.
+    pub touch: bool,
 }
 
 /// Context handed to every widget method.
@@ -411,6 +413,14 @@ impl<'a, 'b> Cx<'a, 'b> {
     /// Latest pointer position in window coordinates.
     pub fn pointer(&self) -> Option<Point> {
         self.shared.runtime.pointer
+    }
+
+    /// Whether the pointer is a finger on a touch screen rather than a
+    /// mouse or a trackpad. A drag is then how content is scrolled, so a
+    /// scrolling widget takes over a press that moves, where with a mouse
+    /// the drag would be the content's own (selecting text, say).
+    pub fn touch(&self) -> bool {
+        self.shared.runtime.touch
     }
 
     /// Begins carrying `payload` with the pointer, for another widget to
@@ -571,6 +581,13 @@ pub trait Widget<M> {
         false
     }
 
+    /// Whether this widget takes typed text while it has focus, as a text
+    /// field does. Where the keyboard is on the screen, as on a phone, it
+    /// is shown while such a widget has focus and put away otherwise.
+    fn takes_text(&self) -> bool {
+        false
+    }
+
     /// Preferred width, used by rows and columns to share space.
     fn width(&self) -> Length {
         Length::Shrink
@@ -700,6 +717,8 @@ pub struct IdPass {
     pub focus_chain: Vec<WidgetId>,
     /// Every widget in the tree.
     pub live: HashSet<WidgetId>,
+    /// The widgets that take typed text: see [`Widget::takes_text`].
+    pub takes_text: HashSet<WidgetId>,
 }
 
 pub trait Node {
@@ -714,6 +733,9 @@ impl<M> Node for Element<M> {
         self.id = parent.child(self.key.unwrap_or(index as u64 ^ 0x9e37_79b9_7f4a_7c15), self.type_id);
         if self.widget.focusable() {
             pass.focus_chain.push(self.id);
+        }
+        if self.widget.takes_text() {
+            pass.takes_text.insert(self.id);
         }
         pass.live.insert(self.id);
         let id = self.id;
