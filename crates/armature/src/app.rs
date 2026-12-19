@@ -352,13 +352,14 @@ pub struct Style {
     text: TextStyle,
     window_radius: f32,
     backdrop_blur: Option<f32>,
+    background: Color,
     value: Option<Rc<dyn Any>>,
     same: fn(&dyn Any, &dyn Any) -> bool,
 }
 
 impl Default for Style {
     fn default() -> Self {
-        Self { content: Color::BLACK, text: TextStyle::default(), window_radius: 0.0, backdrop_blur: None, value: None, same: |_, _| true }
+        Self { content: Color::BLACK, text: TextStyle::default(), window_radius: 0.0, backdrop_blur: None, background: Color::TRANSPARENT, value: None, same: |_, _| true }
     }
 }
 
@@ -395,6 +396,15 @@ impl Style {
         self
     }
 
+    /// What the window shows where the view does not reach: on a phone,
+    /// behind the status bar and around the soft keyboard, which the view
+    /// is laid out clear of. Elsewhere the view fills the window and this
+    /// is not seen. Transparent unless set.
+    pub fn background(mut self, c: Color) -> Self {
+        self.background = c;
+        self
+    }
+
     /// The theme given to [`Style::new`], if it is a `T`.
     pub fn get<T: 'static>(&self) -> Option<&T> {
         self.value.as_deref().and_then(|v| v.downcast_ref())
@@ -415,6 +425,10 @@ impl Style {
     pub(crate) fn blur(&self) -> Option<f32> {
         self.backdrop_blur
     }
+
+    pub(crate) fn background_color(&self) -> Color {
+        self.background
+    }
 }
 
 impl PartialEq for Style {
@@ -424,7 +438,7 @@ impl PartialEq for Style {
             (None, None) => true,
             _ => false,
         };
-        values && self.content == other.content && self.text == other.text && self.window_radius == other.window_radius && self.backdrop_blur == other.backdrop_blur
+        values && self.content == other.content && self.text == other.text && self.window_radius == other.window_radius && self.backdrop_blur == other.backdrop_blur && self.background == other.background
     }
 }
 

@@ -76,7 +76,36 @@ The tests render on the GPU, headlessly, so they need a graphics adapter: any Me
 
 ## Platforms
 
-macOS, Windows and Linux (Wayland and X11), through winit and wgpu.
+macOS, Windows and Linux (Wayland and X11), through winit and wgpu, and Android.
+
+## Android
+
+On Android an app is a library (a `cdylib`) that the system loads into an activity, and it begins at `android_main`, which is handed the activity. The app is run in it with `run_in`:
+
+```rust
+#[cfg(target_os = "android")]
+#[unsafe(no_mangle)]
+fn android_main(activity: armature::AndroidApp) {
+    armature::run_in(activity, Hello).unwrap();
+    // winit makes one event loop in a process; a new activity needs a new process.
+    std::process::exit(0);
+}
+```
+
+It is built with the NDK's compilers and packaged by `cargo apk` (or `cargo ndk`); winit's `android-native-activity` backend is what Armature uses there, so the package's activity is `android.app.NativeActivity`, which `cargo apk` writes into the manifest.
+
+What is different on a phone:
+
+- The window is the screen. `frame` is asked for no title bar and no rounded corners.
+- The view is laid out clear of the status bar, the navigation bar and the soft keyboard, which Android's own window says cover it. Behind them the window shows the style's `background`.
+- A finger is the pointer. A tap presses and lets go where it lands, and then the pointer leaves, so nothing stays hovered. A drag is a pointer drag, except over something that scrolls with `ScrollLogic`, which takes a drag up or down over as a scroll (the content's press is let go away from it, so nothing is clicked) and lets the content fly on when the finger lifts. A second finger lets go of the first's press and the two pinch (`Event::Pinch`). `Cx::touch` says whether the pointer is a finger.
+- The soft keyboard comes up while a widget that takes text (`Widget::takes_text`) has focus, and goes when it loses it. What is typed on it arrives as key events, as from a keyboard.
+- The clipboard is Android's own, through JNI.
+- When the app is put away Android takes its window. The surface drawn on is let go of as it goes, nothing is drawn while the app is away, and a new surface is made for the window it gets when it is brought back; the graphics device and everything on it (pictures, text) stay as they were.
+
+The headless harness plays fingers too (`tap`, `swipe`, `finger_down`), and can lay the view out as a phone would (`set_full_screen`, `set_safe_area`), so all of this is tested on a desktop.
+
+Not yet: a long press for the secondary button, typing through an input method's composition (a native activity hears only the keys an input method sends as keys: most letters, not whole words from suggestions), and telling the keyboard which kind of text a field takes.
 
 ## Licence
 

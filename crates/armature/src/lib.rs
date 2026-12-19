@@ -19,8 +19,11 @@
 //! painting. [`controls`] does the same for sliders, scrolling and text
 //! fields.
 
+#[cfg(target_os = "android")]
+mod android;
 mod anim;
 mod app;
+mod clipboard;
 pub mod controls;
 mod core;
 pub mod document;
@@ -31,6 +34,7 @@ mod reactive;
 mod runtime;
 mod shell;
 pub mod testing;
+mod touch;
 pub mod widgets;
 
 pub use anim::Anim;
@@ -43,6 +47,8 @@ pub use runtime::Ui;
 /// Behaviors and events: see [`Reactive`].
 pub use armature_frp as frp;
 pub use shell::{on_menu_chosen, run, Error};
+#[cfg(target_os = "android")]
+pub use shell::{run_in, AndroidApp};
 
 /// The graphics library everything here is drawn with, for an app that
 /// draws with the same device: see [`App::graphics`].
