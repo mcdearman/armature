@@ -197,6 +197,13 @@ impl<R: Reactive> Driver<R> {
         &self.handle
     }
 
+    /// Sends the app a message, as a widget would: for tests and for
+    /// whatever drives the app without a window.
+    pub fn send(&mut self, message: R::Message) {
+        self.now();
+        self.ui.send(message);
+    }
+
     fn at(&self, now: Instant) -> Time {
         now.saturating_duration_since(self.clock).as_secs_f64()
     }
