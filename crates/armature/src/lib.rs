@@ -6,9 +6,12 @@
 //! look like is up to a toolkit built on top: the framework carries the
 //! toolkit's theme to its widgets as an opaque [`Style`] and never reads it.
 //!
-//! Interfaces are described with the Elm architecture: an [`App`] owns its
-//! state, turns messages into state changes in `update`, and describes the
-//! interface in `view`.
+//! An interface is described in one of two ways. A [`Reactive`] app is a
+//! network of behaviors (values over continuous time) and events, built once
+//! from its inputs, from [`frp`]. An [`App`] is the Elm architecture: it owns
+//! its state, turns messages into state changes in `update`, and describes
+//! the interface in `view`. An `App` runs as a reactive app through [`Elm`],
+//! so both share one runtime.
 //!
 //! Included here are the widgets that only arrange or capture, such as rows,
 //! columns, stacks and mouse areas, and the logic of controls that are hard
@@ -24,6 +27,7 @@ pub mod document;
 mod event;
 mod menu;
 mod platform;
+mod reactive;
 mod runtime;
 mod shell;
 pub mod testing;
@@ -34,7 +38,10 @@ pub use app::{App, Chrome, Decorations, Graphics, Proxy, Scheme, Style, Subscrip
 pub use core::{Align, Cx, CursorIcon, DrawCx, Element, EventCx, Length, Limits, Padding, ResizeEdge, Widget, WidgetId, WindowRequest};
 pub use event::{Event, Key, KeyEvent, Modifiers, PointerButton, Status};
 pub use menu::{with_app_entries, Menu, MenuEntry, Shortcut};
+pub use reactive::{run_reactive, Driver, Elm, Inputs, Outputs, Reactive, Signal};
 pub use runtime::Ui;
+/// Behaviors and events: see [`Reactive`].
+pub use armature_frp as frp;
 pub use shell::{on_menu_chosen, run, Error};
 
 /// The graphics library everything here is drawn with, for an app that

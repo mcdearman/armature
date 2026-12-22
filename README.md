@@ -13,7 +13,25 @@ A cross-platform GUI framework in Rust with no look of its own. Armature opens w
 
 ## How an app is written
 
-Interfaces follow the Elm architecture. An `App` owns its state, turns messages into state changes in `update`, and describes the interface for the current state in `view`.
+Interfaces are functional reactive programs. A `Reactive` app is built once from its inputs: what its widgets send is an `Event`, and time, the window's scheme and focus are `Behavior`s, values over continuous time. It gives back its view, title and menus as behaviors. `armature-frp` holds the library: Conal Elliott's behaviors and events, run push-pull, so events are pushed through the network in glitch-free transactions and behaviors are worked out only when a frame or an event samples them. A view that depends on time gets frames only while it is moving.
+
+```rust
+use armature::frp::Event;
+use armature::{Element, Inputs, Outputs, Reactive};
+
+impl Reactive for Counter {
+    type Message = Msg;
+    type Handle = ();
+    fn build(self, io: Inputs<Msg>) -> (Outputs<Msg>, ()) {
+        let count = io.ui.fold(0, |n, m| match m { Msg::Inc => n + 1, Msg::Dec => n - 1 });
+        let mut out = Outputs::new(count.map(|n| view(n)));
+        out.title = count.map(|n| format!("{n}"));
+        (out, ())
+    }
+}
+```
+
+An `App` in the Elm architecture, which owns its state, turns messages into state changes in `update`, and describes the interface for the current state in `view`, still works: `Elm` runs it as a reactive app whose state is a fold over its messages, so both kinds share the runtime.
 
 ```rust
 use armature::widgets::column;

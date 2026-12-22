@@ -10,6 +10,7 @@ cc = "1"
 
 [dependencies]
 armature-render.workspace = true
+armature-frp.workspace = true
 arboard = { version = "3.6.1", default-features = false, features = ["wayland-data-control"] }
 winit = "0.30"
 pollster = "1.0.1"

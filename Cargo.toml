@@ -11,3 +11,4 @@ repository = "https://github.com/mcdearman/armature"
 [workspace.dependencies]
 armature-render = { path = "crates/armature-render" }
 armature = { path = "crates/armature" }
+armature-frp = { path = "crates/armature-frp" }

@@ -1,0 +1,11 @@
+[package]
+name = "armature-frp"
+description = "Functional reactive programming for Armature: behaviors over continuous time and discrete events, run push-pull"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+
+[dev-dependencies]
+proptest = "1"
