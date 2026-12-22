@@ -186,3 +186,42 @@ fn a_reactive_apps_timers_run_on_the_runtime() {
     h.advance(Duration::from_millis(1000));
     assert_eq!(h.app().handle().ticks.sample(), before + 2);
 }
+
+/// A widget that reports its width as it is laid out, with `Cx::defer`.
+struct Measure;
+
+impl Widget<f32> for Measure {
+    fn width(&self) -> armature::Length {
+        armature::Length::Fill
+    }
+    fn layout(&mut self, cx: &mut Cx, limits: Limits) -> Size {
+        cx.defer(limits.max.w);
+        Size::new(limits.max.w, 10.0)
+    }
+    fn draw(&self, _cx: &mut DrawCx) {}
+}
+
+#[derive(Default)]
+struct Sized {
+    width: f32,
+}
+
+impl App for Sized {
+    type Message = f32;
+    fn update(&mut self, w: f32) {
+        self.width = w;
+    }
+    fn view(&self) -> Element<f32> {
+        Element::new(Measure)
+    }
+}
+
+#[test]
+fn what_widgets_defer_reaches_an_app_under_the_driver() {
+    let mut h = Harness::new(Driver::new(Elm(Sized::default())), Size::new(300.0, 100.0)).expect("a GPU adapter is required for these tests");
+    h.render(1.0);
+    assert_eq!(h.app().app().width, 300.0);
+    h.resize(Size::new(420.0, 100.0));
+    h.render(1.0);
+    assert_eq!(h.app().app().width, 420.0);
+}

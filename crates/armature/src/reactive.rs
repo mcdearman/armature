@@ -11,6 +11,7 @@
 //! value changed in place by each message, which is a fold over the event
 //! of messages, and its view is a behavior read from that state.
 
+use std::any::Any;
 use std::cell::Cell;
 use std::time::{Duration, Instant};
 
@@ -86,6 +87,8 @@ pub struct Outputs<M> {
     pub frame: Option<Box<dyn Fn(Element<M>, Chrome) -> Element<M>>>,
     pub wanted_features: Box<dyn Fn(wgpu::Features) -> wgpu::Features>,
     pub wanted_limits: Box<dyn Fn(&wgpu::Limits) -> wgpu::Limits>,
+    /// A deferred message of another type: see [`App::adopt`].
+    pub adopt: Box<dyn Fn(Box<dyn Any>) -> Option<M>>,
 }
 
 impl<M: 'static> Outputs<M> {
@@ -107,6 +110,7 @@ impl<M: 'static> Outputs<M> {
             frame: None,
             wanted_features: Box::new(|_| wgpu::Features::empty()),
             wanted_limits: Box::new(|_| wgpu::Limits::default()),
+            adopt: Box::new(|_| None),
         }
     }
 }
@@ -308,6 +312,14 @@ impl<R: Reactive> App for Driver<R> {
         (self.out.on_key)(key).map(Signal::Ui)
     }
 
+    fn adopt(&self, message: Box<dyn Any>) -> Option<Self::Message> {
+        // What the app's own widgets defer arrives as the app's message.
+        match message.downcast::<R::Message>() {
+            Ok(m) => Some(Signal::Ui(*m)),
+            Err(other) => (self.out.adopt)(other).map(Signal::Ui),
+        }
+    }
+
     fn start(&mut self, proxy: Proxy<Self::Message>) {
         self.now();
         self.started.send(proxy.map(Signal::Ui));
@@ -475,6 +487,7 @@ where
         let l = state.clone();
         let fr = state.clone();
         let fo = state.clone();
+        let ad = state.clone();
         let out = Outputs {
             view: state.map(|a| a.view()),
             title: state.map(|a| a.title()),
@@ -492,6 +505,7 @@ where
             frame: Some(Box::new(move |view, chrome| fr.with(|a| a.frame(view, chrome)))),
             wanted_features: Box::new(move |av| f.with(|a| a.wanted_features(av))),
             wanted_limits: Box::new(move |av| l.with(|a| a.wanted_limits(av))),
+            adopt: Box::new(move |m| ad.with(|a| a.adopt(m))),
         };
         (out, state)
     }

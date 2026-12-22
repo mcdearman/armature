@@ -111,6 +111,13 @@ pub trait App: 'static {
         None
     }
 
+    /// A message a widget sent with [`Cx::defer`](crate::Cx::defer) that is
+    /// not of this app's type: one of a part's own, under an
+    /// [`Element::map`]. Return it as one of the app's to have it applied.
+    fn adopt(&self, _message: Box<dyn Any>) -> Option<Self::Message> {
+        None
+    }
+
     /// Called once before the first frame. Keep the proxy to send messages
     /// from other threads, such as a pty reader or a file watcher.
     fn start(&mut self, _proxy: Proxy<Self::Message>) {}

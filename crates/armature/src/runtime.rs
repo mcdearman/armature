@@ -295,8 +295,12 @@ impl<A: App> Ui<A> {
             return;
         }
         for m in std::mem::take(&mut self.rt.deferred) {
-            if let Ok(m) = m.downcast::<A::Message>() {
-                self.app.update(*m);
+            let m = match m.downcast::<A::Message>() {
+                Ok(m) => Some(*m),
+                Err(other) => self.app.adopt(other),
+            };
+            if let Some(m) = m {
+                self.app.update(m);
                 self.needs_view = true;
             }
         }
