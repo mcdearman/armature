@@ -403,6 +403,20 @@ impl<S: 'static> Mut<S> {
     }
 }
 
+impl<S: 'static> Mut<S> {
+    /// The state, borrowed mutably for as long as `self` is. Counts as a
+    /// change.
+    ///
+    /// # Safety
+    /// As for [`get_unguarded`](Self::get_unguarded), and nothing else may
+    /// borrow the state while the reference lives.
+    #[allow(clippy::mut_from_ref)]
+    pub unsafe fn get_mut_unguarded(&self) -> &mut S {
+        self.0.version.set(rt::bump());
+        unsafe { &mut *self.0.value.as_ptr() }
+    }
+}
+
 struct MutMap<S, F> {
     state: Mut<S>,
     f: F,

@@ -172,24 +172,56 @@ pub trait App: 'static {
 
 /// Sends messages to a running app from any thread and wakes its event loop.
 pub struct Proxy<M> {
-    pub(crate) tx: Sender<M>,
+    pub(crate) tx: Tx<M>,
     pub(crate) wake: Arc<dyn Fn() + Send + Sync>,
+}
+
+/// Where a proxy's messages go: the app's own queue, or another proxy's
+/// after a change of type.
+pub(crate) enum Tx<M> {
+    Queue(Sender<M>),
+    Mapped(Arc<dyn Fn(M) -> bool + Send + Sync>),
 }
 
 impl<M> Clone for Proxy<M> {
     fn clone(&self) -> Self {
-        Self { tx: self.tx.clone(), wake: self.wake.clone() }
+        let tx = match &self.tx {
+            Tx::Queue(tx) => Tx::Queue(tx.clone()),
+            Tx::Mapped(f) => Tx::Mapped(f.clone()),
+        };
+        Self { tx, wake: self.wake.clone() }
     }
 }
 
 impl<M> Proxy<M> {
+    pub(crate) fn new(tx: Sender<M>, wake: Arc<dyn Fn() + Send + Sync>) -> Self {
+        Self { tx: Tx::Queue(tx), wake }
+    }
+
+    fn queue(&self, message: M) -> bool {
+        match &self.tx {
+            Tx::Queue(tx) => tx.send(message).is_ok(),
+            Tx::Mapped(f) => f(message),
+        }
+    }
+
     /// Queues `message` for `App::update`. Returns false once the app has exited.
     pub fn send(&self, message: M) -> bool {
-        let ok = self.tx.send(message).is_ok();
+        let ok = self.queue(message);
         if ok {
             (self.wake)();
         }
         ok
+    }
+
+    /// A proxy for messages of another type, each turned into one of these
+    /// as it is sent: for a part of an app with messages of its own.
+    pub fn map<N>(&self, f: impl Fn(N) -> M + Send + Sync + 'static) -> Proxy<N>
+    where
+        M: Send + 'static,
+    {
+        let me = self.clone();
+        Proxy { tx: Tx::Mapped(Arc::new(move |n| me.queue(f(n)))), wake: self.wake.clone() }
     }
 }
 

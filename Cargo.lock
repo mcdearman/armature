@@ -109,6 +109,7 @@ name = "armature"
 version = "0.1.0"
 dependencies = [
  "arboard",
+ "armature-frp",
  "armature-render",
  "cc",
  "muda",

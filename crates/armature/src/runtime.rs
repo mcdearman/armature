@@ -67,7 +67,7 @@ impl<A: App> Ui<A> {
     pub fn start(&mut self, wake: Arc<dyn Fn() + Send + Sync>) {
         let (tx, rx) = channel();
         self.inbox = Some(rx);
-        self.app.start(Proxy { tx, wake });
+        self.app.start(Proxy::new(tx, wake));
         self.needs_view = true;
     }
 
