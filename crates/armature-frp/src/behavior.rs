@@ -72,6 +72,39 @@ impl<T: Clone + 'static> Behavior<T> {
     pub fn constant(v: T) -> Self {
         Behavior::from_sample(Constant(v))
     }
+
+    /// The same behavior, worked out again only when its version changes or
+    /// while it moves: for values that cost something to make, such as a
+    /// settings file read from disk.
+    pub fn cached(&self) -> Behavior<T> {
+        Behavior::from_sample(Cached { inner: self.clone(), last: RefCell::new(None) })
+    }
+}
+
+struct Cached<T> {
+    inner: Behavior<T>,
+    last: RefCell<Option<(u64, T)>>,
+}
+
+impl<T: Clone + 'static> Sample<T> for Cached<T> {
+    fn sample_at(&self, t: Time) -> T {
+        let version = self.inner.version();
+        if !self.inner.moving(t)
+            && let Some((v, value)) = &*self.last.borrow()
+            && *v == version
+        {
+            return value.clone();
+        }
+        let value = self.inner.sample_at(t);
+        *self.last.borrow_mut() = Some((version, value.clone()));
+        value
+    }
+    fn version(&self) -> u64 {
+        self.inner.version()
+    }
+    fn moving(&self, t: Time) -> bool {
+        self.inner.moving(t)
+    }
 }
 
 impl<T: 'static> Behavior<Behavior<T>> {

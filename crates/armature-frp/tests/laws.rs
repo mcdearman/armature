@@ -212,3 +212,20 @@ fn a_dropped_listener_hears_nothing() {
     s.send(2);
     assert_eq!(*log.borrow(), vec![1]);
 }
+
+#[test]
+fn a_cached_behavior_is_worked_out_once_per_change() {
+    let s = Sink::new();
+    let made = Rc::new(std::cell::Cell::new(0));
+    let m = made.clone();
+    let b = s.event().hold(1).map(move |n| {
+        m.set(m.get() + 1);
+        n * 10
+    });
+    let c = b.cached();
+    assert_eq!((c.sample(), c.sample()), (10, 10));
+    assert_eq!(made.get(), 1);
+    s.send(2);
+    assert_eq!((c.sample(), c.sample()), (20, 20));
+    assert_eq!(made.get(), 2);
+}
