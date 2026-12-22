@@ -174,14 +174,33 @@ impl Event<()> {
     pub fn every(period: Duration) -> Event<()> {
         every(period)
     }
+
+    /// An occurrence every `period` while `running` is true; see
+    /// [`every_while`].
+    pub fn every_while(period: Duration, running: &Behavior<bool>) -> Event<()> {
+        every_while(period, running)
+    }
 }
 
 /// An occurrence every `period`, timed by the driver (see [`rt::timers`]).
 pub fn every(period: Duration) -> Event<()> {
+    timer(period, None)
+}
+
+/// An occurrence every `period` while `running` is true, the first a whole
+/// `period` after it became true: a timer that starts afresh each time its
+/// condition comes to hold, as a wait or a blinking caret wants.
+pub fn every_while(period: Duration, running: &Behavior<bool>) -> Event<()> {
+    let running = running.clone();
+    timer(period, Some(Rc::new(move || running.sample())))
+}
+
+fn timer(period: Duration, running: Option<Rc<dyn Fn() -> bool>>) -> Event<()> {
     let sink = Sink::new();
     let event = sink.event();
     let weak = Rc::downgrade(&sink.event.0);
     let pending = Rc::downgrade(&sink.pending);
+    let (w2, p2) = (weak.clone(), pending.clone());
     rt::add_timer(
         period,
         Rc::new(move || match (weak.upgrade(), pending.upgrade()) {
@@ -191,6 +210,8 @@ pub fn every(period: Duration) -> Event<()> {
             }
             _ => false,
         }),
+        Rc::new(move || w2.strong_count() > 0 && p2.strong_count() > 0),
+        running,
     );
     event
 }

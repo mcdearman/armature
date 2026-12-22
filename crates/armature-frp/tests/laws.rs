@@ -229,3 +229,42 @@ fn a_cached_behavior_is_worked_out_once_per_change() {
     assert_eq!((c.sample(), c.sample()), (20, 20));
     assert_eq!(made.get(), 2);
 }
+
+#[test]
+fn what_a_commit_sends_happens_in_the_next_transaction() {
+    // A state change that says something happened, as an app's `Mut` step
+    // may: the send waits for its own transaction rather than being lost.
+    let input = Sink::new();
+    let said = Sink::new();
+    let state = Mut::new(0);
+    let s2 = said.clone();
+    state.on(&input.event(), move |n: &mut i32, v: i32| {
+        *n += v;
+        s2.send(*n);
+        true
+    });
+    let (log, _l) = record(&said.event());
+    input.send(2);
+    input.send(3);
+    assert_eq!(*log.borrow(), vec![2, 5]);
+}
+
+#[test]
+fn a_timer_runs_only_while_its_condition_holds() {
+    let on = Sink::new();
+    let running = on.event().hold(false);
+    let tick = Event::every_while(Duration::from_millis(333), &running);
+    let count = tick.fold(0, |n, ()| n + 1);
+    let mine = || timers().into_iter().find(|t| t.1 == Duration::from_millis(333)).map(|t| t.0);
+    assert_eq!(mine(), None, "not while it does not hold");
+    on.send(true);
+    let id = mine().expect("listed once it holds");
+    fire_timer(id);
+    assert_eq!(count.sample(), 1);
+    on.send(false);
+    assert_eq!(mine(), None);
+    drop(count);
+    drop(tick);
+    on.send(true);
+    assert!(timers().iter().all(|t| t.0 != id), "forgotten once nothing listens");
+}

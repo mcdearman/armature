@@ -34,5 +34,5 @@ mod event;
 mod rt;
 
 pub use behavior::{time, Behavior, Mut, Sample, Var};
-pub use event::{every, Event, Listener, Sink};
+pub use event::{every, every_while, Event, Listener, Sink};
 pub use rt::{fire_timer, now, set_now, timers, transaction, Time};

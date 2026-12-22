@@ -62,6 +62,11 @@ pub(crate) struct Timer {
     pub period: Duration,
     /// Fires the timer's event; false once nothing listens to it.
     pub fire: Rc<dyn Fn() -> bool>,
+    /// Whether anything still listens to it.
+    pub alive: Rc<dyn Fn() -> bool>,
+    /// Whether it runs now; a timer that does not is left out of
+    /// [`timers`], so the driver stops it and starts it afresh.
+    pub running: Option<Rc<dyn Fn() -> bool>>,
 }
 
 #[derive(Default)]
@@ -132,8 +137,8 @@ pub(crate) fn time_of(tick: u64) -> Option<Time> {
     with(|rt| rt.times.borrow().iter().rev().find(|(t, _)| *t == tick).map(|(_, time)| *time))
 }
 
-/// Whether effects are running: what they send waits for its own
-/// transaction, after the rest of them.
+/// Whether a transaction is committing or running its effects: what is sent
+/// then waits for its own transaction, after the rest of them.
 pub(crate) fn in_effects() -> bool {
     with(|rt| rt.in_effects.get())
 }
@@ -189,7 +194,12 @@ fn run_one<R>(f: impl FnOnce() -> R) -> R {
     while let Some(q) = with(|rt| rt.queue.borrow_mut().pop()) {
         q.node.fire();
     }
-    let commits = with(|rt| std::mem::take(&mut *rt.commits.borrow_mut()));
+    // From here until the effects have run, what is sent waits for a
+    // transaction of its own: this one's events have all been worked out.
+    let commits = with(|rt| {
+        rt.in_effects.set(true);
+        std::mem::take(&mut *rt.commits.borrow_mut())
+    });
     for c in commits {
         c();
     }
@@ -199,7 +209,6 @@ fn run_one<R>(f: impl FnOnce() -> R) -> R {
     }
     let effects = with(|rt| {
         rt.in_tx.set(false);
-        rt.in_effects.set(true);
         std::mem::take(&mut *rt.effects.borrow_mut())
     });
     for e in effects {
@@ -209,19 +218,33 @@ fn run_one<R>(f: impl FnOnce() -> R) -> R {
     result
 }
 
-pub(crate) fn add_timer(period: Duration, fire: Rc<dyn Fn() -> bool>) -> u64 {
+pub(crate) fn add_timer(period: Duration, fire: Rc<dyn Fn() -> bool>, alive: Rc<dyn Fn() -> bool>, running: Option<Rc<dyn Fn() -> bool>>) -> u64 {
     with(|rt| {
         let id = rt.next_timer.get() + 1;
         rt.next_timer.set(id);
-        rt.timers.borrow_mut().push(Timer { id, period, fire });
+        rt.timers.borrow_mut().push(Timer { id, period, fire, alive, running });
         id
     })
 }
 
 /// The timers the network has asked for, as `(id, period)`, for the driver
-/// to run. Timers nothing listens to any more are left out.
+/// to run. Timers nothing listens to any more are forgotten, and those
+/// whose condition does not hold now are left out.
 pub fn timers() -> Vec<(u64, Duration)> {
-    with(|rt| rt.timers.borrow().iter().map(|t| (t.id, t.period)).collect())
+    let all: Vec<(u64, Duration, Rc<dyn Fn() -> bool>, Option<Rc<dyn Fn() -> bool>>)> = with(|rt| rt.timers.borrow().iter().map(|t| (t.id, t.period, t.alive.clone(), t.running.clone())).collect());
+    let mut dead = vec![];
+    let mut live = vec![];
+    for (id, period, alive, running) in all {
+        if !alive() {
+            dead.push(id);
+        } else if running.is_none_or(|r| r()) {
+            live.push((id, period));
+        }
+    }
+    if !dead.is_empty() {
+        with(|rt| rt.timers.borrow_mut().retain(|t| !dead.contains(&t.id)));
+    }
+    live
 }
 
 /// Fires the timer `id`, made by [`Event::every`](crate::Event::every), in a
