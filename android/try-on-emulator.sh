@@ -37,14 +37,9 @@ timeout 20 adb shell pidof "$name" >tried/alive.txt 2>&1 || echo "not running" >
 kill "$logging" 2>/dev/null
 echo "--- still running?"
 cat tried/alive.txt
-echo "--- the pictures (size, colours in them, average colour)"
+echo "--- the pictures, as base64 between markers, to be read from this log"
 for f in tried/*.png; do
-    [ -s "$f" ] || { echo "$f: empty"; continue; }
-    echo "$f: $(identify -format '%wx%h, %k colours' "$f" 2>/dev/null), average $(convert "$f" -resize 1x1\! -format '%[pixel:p{0,0}]' info: 2>/dev/null)"
-done
-for pair in "1-started 2-tapped" "2-tapped 3-brought-back"; do
-    set -- $pair
-    echo "$1 vs $2: $(compare -metric AE "tried/$1.png" "tried/$2.png" null: 2>&1) pixels differ"
+    if [ -s "$f" ]; then echo "PICTURE-BEGIN $f"; base64 -w 0 "$f"; echo; echo "PICTURE-END $f"; else echo "$f: empty"; fi
 done
 echo "--- what it said"
 grep -iE " armature *:|fatal|AndroidRuntime|DEBUG *:|libc *:|tombstone|panicked|Abort message|ActivityManager.*(dev.armature|died|crash)" tried/log.txt | grep -v "DownlevelFlags\|    " | tail -n 80

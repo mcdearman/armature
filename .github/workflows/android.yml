@@ -15,6 +15,11 @@ concurrency:
 jobs:
   android:
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # How the emulator draws: which of these survive an app drawing with wgpu.
+        gpu: [swiftshader_indirect, guest, swangle_indirect]
     timeout-minutes: 45
     steps:
     - uses: actions/checkout@v4
@@ -40,7 +45,7 @@ jobs:
         ls -l packages
     - uses: actions/upload-artifact@v4
       with:
-        name: armature-hello-apk
+        name: armature-hello-apk-${{ matrix.gpu }}
         path: packages/armature-hello.apk
         if-no-files-found: error
     - name: Let the emulator use the processor directly
@@ -56,12 +61,12 @@ jobs:
         api-level: 34
         arch: x86_64
         target: google_apis
-        emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot
+        emulator-options: -no-window -gpu ${{ matrix.gpu }} -noaudio -no-boot-anim -no-snapshot
         disable-animations: true
         script: sh android/try-on-emulator.sh packages/armature-hello-emulator.apk dev.armature.hello
     - uses: actions/upload-artifact@v4
       if: always()
       with:
-        name: tried-on-an-emulator
+        name: tried-on-an-emulator-${{ matrix.gpu }}
         path: tried/
         if-no-files-found: warn
