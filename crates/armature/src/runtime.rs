@@ -395,7 +395,8 @@ impl<A: App> Ui<A> {
         self.rt.redraw = false;
         self.rt.wake_at = None;
         // Where the view does not reach, the style's background shows.
-        let mut scene = Scene::new(if self.safe_area.is_some() { self.style.background_color() } else { Color::TRANSPARENT });
+        // Transparent unless the app gave a background: behind the status bar on a phone, and wherever its view draws nothing.
+        let mut scene = Scene::new(self.style.background_color());
         let root = self.root.as_ref().expect("view built in ensure");
         let mut shared = Shared { text, style: self.style.clone(), scheme: self.system_scheme, states: &mut self.states, runtime: &mut self.rt };
         let mut cx = DrawCx { cx: Cx { shared: &mut shared, id: WidgetId(0), bounds: root.bounds() }, scene: &mut scene };
