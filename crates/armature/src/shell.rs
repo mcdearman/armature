@@ -879,6 +879,8 @@ impl<A: App> ApplicationHandler for Shell<A> {
     }
 
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+        #[cfg(target_os = "android")]
+        log::debug!("resumed (a window: {})", self.gpu.is_some());
         if self.gpu.is_some() {
             self.brought_back();
             return;

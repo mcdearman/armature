@@ -20,6 +20,8 @@ jobs:
       matrix:
         # How the emulator draws: the others (swiftshader_indirect, swangle_indirect) bring the emulator down once an app draws with wgpu.
         gpu: [guest]
+        # Three tries at once, to see whether it starts every time.
+        attempt: [1, 2, 3]
     timeout-minutes: 45
     steps:
     - uses: actions/checkout@v4
@@ -45,7 +47,7 @@ jobs:
         ls -l packages
     - uses: actions/upload-artifact@v4
       with:
-        name: armature-hello-apk-${{ matrix.gpu }}
+        name: armature-hello-apk-${{ matrix.gpu }}-${{ matrix.attempt }}
         path: packages/armature-hello.apk
         if-no-files-found: error
     - name: Let the emulator use the processor directly
@@ -67,6 +69,6 @@ jobs:
     - uses: actions/upload-artifact@v4
       if: always()
       with:
-        name: tried-on-an-emulator-${{ matrix.gpu }}
+        name: tried-on-an-emulator-${{ matrix.gpu }}-${{ matrix.attempt }}
         path: tried/
         if-no-files-found: warn

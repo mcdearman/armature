@@ -42,5 +42,5 @@ for f in tried/*.png; do
     if [ -s "$f" ]; then echo "PICTURE-BEGIN $f"; base64 -w 0 "$f"; echo; echo "PICTURE-END $f"; else echo "$f: empty"; fi
 done
 echo "--- what it said"
-grep -iE " armature *:|System.err|art *:.*(JNI|exception)|fatal|AndroidRuntime|DEBUG *:|libc *:|tombstone|panicked|Abort message|ActivityManager.*(dev.armature|died|crash)" tried/log.txt | grep -v "DownlevelFlags\|    " | tail -n 80
+grep -iE " armature *:|winit|android_activity|System.err|art *:.*(JNI|exception)|fatal|AndroidRuntime|DEBUG *:|libc *:|tombstone|panicked|Abort message|ActivityManager.*(dev.armature|died|crash)" tried/log.txt | grep -v "DownlevelFlags\|    " | tail -n 80
 exit 0
