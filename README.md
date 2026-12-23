@@ -92,15 +92,16 @@ fn android_main(activity: armature::AndroidApp) {
 }
 ```
 
-It is built with the NDK's compilers and packaged by `cargo apk` (or `cargo ndk`); winit's `android-native-activity` backend is what Armature uses there, so the package's activity is `android.app.NativeActivity`, which `cargo apk` writes into the manifest.
+It is built with the NDK's compilers and packaged by `cargo apk` (or `cargo ndk`); winit's `android-native-activity` backend is what Armature uses there, so the package's activity is `android.app.NativeActivity`, which `cargo apk` writes into the manifest. Give the activity a theme with no action bar (`theme = "@android:style/Theme.DeviceDefault.NoActionBar"` under `[package.metadata.android.application]`): the native activity draws over the whole window, but its content, and so the view, would be laid out below an action bar that is never drawn. `android/hello` is a small app packaged so, which the Android workflow starts on an emulator, taps, puts away and brings back, keeping a picture of the screen after each.
 
 What is different on a phone:
 
 - The window is the screen. `frame` is asked for no title bar and no rounded corners.
-- The view is laid out clear of the status bar, the navigation bar and the soft keyboard, which Android's own window says cover it. Behind them the window shows the style's `background`.
+- The view is laid out clear of the status bar, the navigation bar and the soft keyboard: inside the native activity's content rectangle, which is resized for the keyboard. Behind them, and wherever the view draws nothing, the window shows the style's `background`.
 - A finger is the pointer. A tap presses and lets go where it lands, and then the pointer leaves, so nothing stays hovered. A drag is a pointer drag, except over something that scrolls with `ScrollLogic`, which takes a drag up or down over as a scroll (the content's press is let go away from it, so nothing is clicked) and lets the content fly on when the finger lifts. A second finger lets go of the first's press and the two pinch (`Event::Pinch`). `Cx::touch` says whether the pointer is a finger.
 - The soft keyboard comes up while a widget that takes text (`Widget::takes_text`) has focus, and goes when it loses it. What is typed on it arrives as key events, as from a keyboard.
 - The clipboard is Android's own, through JNI.
+- Text is set in the system's fonts from `/system/fonts` where the app gives none of its own.
 - When the app is put away Android takes its window. The surface drawn on is let go of as it goes, nothing is drawn while the app is away, and a new surface is made for the window it gets when it is brought back; the graphics device and everything on it (pictures, text) stay as they were.
 
 The headless harness plays fingers too (`tap`, `swipe`, `finger_down`), and can lay the view out as a phone would (`set_full_screen`, `set_safe_area`), so all of this is tested on a desktop.

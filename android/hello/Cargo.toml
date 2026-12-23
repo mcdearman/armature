@@ -27,6 +27,9 @@ target_sdk_version = 34
 
 [package.metadata.android.application]
 label = "Armature"
+# Without an action bar: the view would otherwise be laid out below one that is never
+# drawn (the native activity draws over the whole window).
+theme = "@android:style/Theme.DeviceDefault.NoActionBar"
 
 [package.metadata.android.application.activity]
 config_changes = "orientation|screenSize|screenLayout|keyboardHidden"
