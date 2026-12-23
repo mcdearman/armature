@@ -523,6 +523,12 @@ pub fn run_reactive<R: Reactive>(app: R) -> Result<(), crate::Error> {
     crate::run(Driver::new(app))
 }
 
+/// [`run_reactive`] in an Android activity, as [`run_in`](crate::run_in).
+#[cfg(target_os = "android")]
+pub fn run_reactive_in<R: Reactive>(activity: crate::AndroidApp, app: R) -> Result<(), crate::Error> {
+    crate::run_in(activity, Driver::new(app))
+}
+
 /// The state of an [`App`] run through [`Elm`], borrowed from its driver.
 impl<A: App> Driver<Elm<A>>
 where

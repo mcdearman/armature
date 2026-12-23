@@ -12,6 +12,9 @@ pub enum ViewportEvent {
     Pressed(Point, PointerButton),
     Released(Point, PointerButton),
     Wheel(Point, Point),
+    /// Two fingers spreading (above 1) or closing (below 1) about a point,
+    /// by this factor since the last: see [`Event::Pinch`](crate::Event::Pinch).
+    Pinch(Point, f32),
     /// How far the pointer moved while it is held: see [`Viewport::capture`].
     Motion(Point),
     Key(KeyEvent),
@@ -235,6 +238,10 @@ impl<M: 'static> Widget<M> for Viewport<M> {
             }
             Event::Wheel { pos, delta } if holding || bounds.contains(*pos) => {
                 self.say(cx, ViewportEvent::Wheel(within(*pos), *delta));
+                Status::Captured
+            }
+            Event::Pinch { pos, factor } if holding || bounds.contains(*pos) => {
+                self.say(cx, ViewportEvent::Pinch(within(*pos), *factor));
                 Status::Captured
             }
             // Escape lets the pointer go, and is not passed on then; with

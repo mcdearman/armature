@@ -202,3 +202,18 @@ fn a_viewport_takes_the_keyboard_when_clicked_and_passes_on_what_happens_in_it()
     h.event(Event::WindowFocus(false));
     assert_eq!((h.app().heard.clone(), h.take_window_requests()), (vec![ViewportEvent::Captured(false), ViewportEvent::AllReleased], vec![WindowRequest::CapturePointer(false)]));
 }
+
+#[test]
+fn two_fingers_on_a_viewport_pinch_it() {
+    let mut h = Harness::new(Game::default(), Size::new(W as f32, 120.0)).expect("a GPU adapter is required for these tests");
+    h.frame(Duration::ZERO, 1.0);
+    h.finger_down(1, Point::new(40.0, 60.0));
+    h.finger_down(2, Point::new(80.0, 60.0));
+    h.finger_move(2, Point::new(120.0, 60.0));
+    let pinches: Vec<_> = h.app().heard.iter().filter(|e| matches!(e, ViewportEvent::Pinch(..))).cloned().collect();
+    assert_eq!(pinches, [ViewportEvent::Pinch(Point::new(80.0, 60.0), 2.0)], "{:?}", h.app().heard);
+    // The first finger's press was let go before the pinch, so a game drags no more.
+    let released = h.app().heard.iter().position(|e| matches!(e, ViewportEvent::Released(..)));
+    let pinched = h.app().heard.iter().position(|e| matches!(e, ViewportEvent::Pinch(..)));
+    assert!(released.is_some() && released < pinched, "{:?}", h.app().heard);
+}

@@ -1,0 +1,35 @@
+# A small Armature app for an Android phone: a counter tapped with a finger. It is
+# what the "Android" workflow puts on an emulator, to show that Armature starts,
+# draws, hears touches and comes back after being put away there.
+[package]
+name = "armature_android_hello"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+path = "lib.rs"
+
+[target.'cfg(target_os = "android")'.dependencies]
+armature = { path = "../../crates/armature" }
+log = "0.4"
+android_logger = "0.14"
+
+[package.metadata.android]
+package = "dev.armature.hello"
+build_targets = ["aarch64-linux-android", "x86_64-linux-android"]
+apk_name = "armature-hello"
+
+[package.metadata.android.sdk]
+min_sdk_version = 26
+target_sdk_version = 34
+
+[package.metadata.android.application]
+label = "Armature"
+# Without an action bar: the view would otherwise be laid out below one that is never
+# drawn (the native activity draws over the whole window).
+theme = "@android:style/Theme.DeviceDefault.NoActionBar"
+
+[package.metadata.android.application.activity]
+config_changes = "orientation|screenSize|screenLayout|keyboardHidden"

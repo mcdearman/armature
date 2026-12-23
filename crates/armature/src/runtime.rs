@@ -2,7 +2,7 @@ use std::sync::mpsc::{channel, Receiver};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use armature_render::{Color, Point, Rect, Scene, Size, TextSystem};
+use armature_render::{Point, Rect, Scene, Size, TextSystem};
 
 use crate::app::{App, Chrome, Decorations, Proxy, Scheme, Style};
 use crate::core::{CursorIcon, Cx, DrawCx, Element, EventCx, IdPass, Limits, Node, RuntimeState, Shared, StateStore, WidgetId, WindowRequest};
@@ -35,6 +35,12 @@ pub struct Ui<A: App> {
     drawn: Option<armature_render::Cover>,
     /// When the app was last stepped: see [`Ui::step`].
     stepped: Option<Instant>,
+    /// The part of the window the view is laid out in: see [`Ui::set_safe_area`].
+    safe_area: Option<Rect>,
+    /// The window is the whole screen and has no frame: see [`Ui::set_full_screen`].
+    full_screen: bool,
+    /// The widgets that take typed text, as of the last view.
+    takes_text: std::collections::HashSet<WidgetId>,
 }
 
 impl<A: App> Ui<A> {
@@ -60,6 +66,9 @@ impl<A: App> Ui<A> {
             inbox: None,
             drawn: None,
             stepped: None,
+            safe_area: None,
+            full_screen: false,
+            takes_text: Default::default(),
         }
     }
 
@@ -222,6 +231,46 @@ impl<A: App> Ui<A> {
         self.rt.pointer
     }
 
+    /// Lays the view out in `area` of the window, in logical pixels, rather
+    /// than over all of it: on a phone, clear of the status bar and the soft
+    /// keyboard. The rest of the window shows the style's
+    /// [`background`](crate::Style::background). `None` gives the view the
+    /// whole window again.
+    pub fn set_safe_area(&mut self, area: Option<Rect>) {
+        if area != self.safe_area {
+            self.safe_area = area;
+            self.needs_layout = true;
+            self.rt.redraw = true;
+        }
+    }
+
+    /// Says the window is the whole screen and the system frames it, as
+    /// on a phone: the app is asked for no title bar and no rounded corners.
+    pub fn set_full_screen(&mut self, full: bool) {
+        if full != self.full_screen {
+            self.full_screen = full;
+            self.needs_view = true;
+        }
+    }
+
+    /// Applies `message` to the app, as if a widget had sent it.
+    pub fn send(&mut self, message: A::Message) {
+        self.app.update(message);
+        self.needs_view = true;
+    }
+
+    /// Says whether the pointer events that follow come from a finger on a
+    /// touch screen: see [`Cx::touch`](crate::Cx::touch).
+    pub fn set_touch(&mut self, touch: bool) {
+        self.rt.touch = touch;
+    }
+
+    /// Whether the widget with keyboard focus takes typed text, so that a
+    /// keyboard on the screen should be showing.
+    pub fn wants_text(&self) -> bool {
+        self.rt.window_focused && self.rt.focus.is_some_and(|f| self.takes_text.contains(&f))
+    }
+
     /// Lets widgets read the system clipboard on demand.
     pub fn set_clipboard_reader(&mut self, reader: Box<dyn FnMut() -> Option<String>>) {
         self.rt.clipboard_reader = Some(reader);
@@ -262,13 +311,14 @@ impl<A: App> Ui<A> {
         self.refresh_style();
         if self.needs_view {
             let bare = self.app.window_state().bare;
-            let title_bar = self.decorations == Decorations::Custom && !bare;
+            let title_bar = self.decorations == Decorations::Custom && !bare && !self.full_screen;
             let chrome = Chrome { title: self.app.title(), title_bar, rounded: title_bar && !self.maximized && !self.platform_rounds, background: !bare, menu_bar: !self.native_menus && !bare };
             let mut root = self.app.frame(self.app.view(), chrome);
             let mut pass = IdPass::default();
             root.assign_ids(WidgetId(1), 0, &mut pass);
             self.states.sweep(&pass.live);
             self.rt.focus_chain = pass.focus_chain;
+            self.takes_text = pass.takes_text;
             if self.rt.focus.is_some_and(|f| !pass.live.contains(&f)) {
                 self.rt.focus = None;
             }
@@ -281,8 +331,9 @@ impl<A: App> Ui<A> {
             let root = self.root.as_mut().expect("view built above");
             let mut shared = Shared { text, style: self.style.clone(), scheme: self.system_scheme, states: &mut self.states, runtime: &mut self.rt };
             let mut cx = Cx { shared: &mut shared, id: WidgetId(0), bounds: Rect::ZERO };
-            root.layout(&mut cx, Limits::tight(self.size));
-            root.set_position(Point::ZERO);
+            let area = self.safe_area.unwrap_or(Rect::from_origin_size(Point::ZERO, self.size));
+            root.layout(&mut cx, Limits::tight(area.size()));
+            root.set_position(area.origin());
             root.place(Point::ZERO);
             self.needs_layout = false;
         }
@@ -343,7 +394,9 @@ impl<A: App> Ui<A> {
         self.rt.animating = false;
         self.rt.redraw = false;
         self.rt.wake_at = None;
-        let mut scene = Scene::new(Color::TRANSPARENT);
+        // Where the view does not reach, the style's background shows.
+        // Transparent unless the app gave a background: behind the status bar on a phone, and wherever its view draws nothing.
+        let mut scene = Scene::new(self.style.background_color());
         let root = self.root.as_ref().expect("view built in ensure");
         let mut shared = Shared { text, style: self.style.clone(), scheme: self.system_scheme, states: &mut self.states, runtime: &mut self.rt };
         let mut cx = DrawCx { cx: Cx { shared: &mut shared, id: WidgetId(0), bounds: root.bounds() }, scene: &mut scene };

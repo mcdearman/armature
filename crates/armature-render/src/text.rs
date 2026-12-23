@@ -184,7 +184,7 @@ const SANS: &[&str] = &[
 ];
 /// The same, for the fixed-width face.
 const MONO: &[&str] = &[
-    "Noto Sans Mono", "DejaVu Sans Mono", "Liberation Mono", "Ubuntu Mono", "JetBrains Mono", "FreeMono",
+    "Noto Sans Mono", "DejaVu Sans Mono", "Droid Sans Mono", "Roboto Mono", "Liberation Mono", "Ubuntu Mono", "JetBrains Mono", "FreeMono",
     "Cascadia Mono", "Consolas", "Menlo", "Courier New",
 ];
 
@@ -291,6 +291,11 @@ impl TextSystem {
     pub fn new(mut names: Fonts) -> Self {
         let mut fonts = FontSystem::new();
         let db = fonts.db_mut();
+        // The font database finds no system fonts on Android by itself, and
+        // the shaper panics with none: they are all in /system/fonts.
+        if cfg!(target_os = "android") {
+            db.load_fonts_dir("/system/fonts");
+        }
         let mut own = Vec::new();
         for data in std::mem::take(&mut names.data) {
             own.extend(db.load_font_source(fontdb::Source::Binary(std::sync::Arc::new(data.into_owned()))));

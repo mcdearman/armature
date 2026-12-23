@@ -1,0 +1,27 @@
+name: Tests
+
+# The workspace's tests, with a software graphics card (Mesa's lavapipe) for the ones
+# that draw.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+    - uses: actions/checkout@v4
+    - name: A software graphics card
+      run: sudo apt-get update && sudo apt-get install -y mesa-vulkan-drivers
+    - uses: Swatinem/rust-cache@v2
+    - name: Tests
+      # One test at a time: lavapipe crashed (SIGSEGV) with several tests making devices at once,
+      # in a run where no drawing code had changed.
+      run: cargo test --workspace --no-fail-fast -- --test-threads=1
