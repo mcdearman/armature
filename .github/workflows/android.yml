@@ -18,8 +18,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # How the emulator draws: which of these survive an app drawing with wgpu.
-        gpu: [swiftshader_indirect, guest, swangle_indirect]
+        # How the emulator draws: the others (swiftshader_indirect, swangle_indirect) bring the emulator down once an app draws with wgpu.
+        gpu: [guest]
     timeout-minutes: 45
     steps:
     - uses: actions/checkout@v4
