@@ -2,9 +2,9 @@
 //! part of its window that is not under the status bar or the keyboard,
 //! and the soft keyboard itself.
 //!
-//! The Java side is reached through JNI, with the virtual machine and the
-//! activity that `android-activity` records in `ndk-context` as the app
-//! starts.
+//! The Java side is reached through JNI, with the virtual machine that
+//! `android-activity` records in `ndk-context` as the app starts, and the
+//! activity it holds.
 
 use jni::JNIEnv;
 use jni::objects::{JObject, JString, JValue};
@@ -40,8 +40,11 @@ fn with_activity<T>(f: impl FnOnce(&mut JNIEnv, &JObject) -> jni::errors::Result
     // global reference to the activity, both of which outlive the app.
     let vm = unsafe { jni::JavaVM::from_raw(context.vm().cast()) }.map_err(|e| e.to_string())?;
     let mut env = vm.attach_current_thread_permanently().map_err(|e| e.to_string())?;
+    // The activity itself, which android-activity holds; ndk-context's
+    // context is the application, which has no window.
+    let raw = activity().map(|a| a.activity_as_ptr()).filter(|p| !p.is_null()).unwrap_or(context.context());
     // SAFETY: as above; the reference is global, and wrapping it does not take it over.
-    let activity = unsafe { JObject::from_raw(context.context().cast()) };
+    let activity = unsafe { JObject::from_raw(raw.cast()) };
     let result = env.with_local_frame(16, |env| f(env, &activity));
     // A Java exception left pending would make every later call fail.
     if env.exception_check().unwrap_or(false) {
