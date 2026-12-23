@@ -2,7 +2,7 @@
 #![cfg(target_os = "android")]
 
 use armature::widgets::{column, mouse_area};
-use armature::{App, Element};
+use armature::{App, Color, Element, Scheme, Style};
 
 #[derive(Default)]
 struct Taps {
@@ -19,6 +19,11 @@ impl App for Taps {
 
     fn title(&self) -> String {
         "Armature".into()
+    }
+
+    /// Armature has no look of its own: paper and ink, so there is something to see.
+    fn style(&self, _system: Scheme) -> Style {
+        Style::new(()).background(Color::hex(0xfff4d6)).content(Color::hex(0x111111))
     }
 
     fn update(&mut self, m: Msg) {
