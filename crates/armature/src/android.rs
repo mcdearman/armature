@@ -107,22 +107,17 @@ pub(crate) fn set_clipboard_text(text: &str) -> Result<(), String> {
 /// window's top left: left, top, right, bottom. What the status bar, the
 /// navigation bar and the soft keyboard cover is outside it.
 ///
-/// A native activity's window is not resized for the keyboard, and winit
-/// does not pass on the change of its content's rectangle, so this is
-/// asked of the window's decor view, which knows what covers it.
+/// It is the native activity's content rectangle, which the activity keeps
+/// as its content view is laid out (and resized for the keyboard: a native
+/// activity's window is set to resize for it). winit does not pass on its
+/// change, so it is read again while the keyboard moves. It is not asked of
+/// the window's views through JNI: from this thread that can wait on the
+/// activity's own, which may be waiting on this one, and nothing is drawn.
 pub(crate) fn visible_frame() -> Result<(i32, i32, i32, i32), String> {
-    with_activity(|env, activity| {
-        let window = env.call_method(activity, "getWindow", "()Landroid/view/Window;", &[])?.l()?;
-        let decor = env.call_method(&window, "getDecorView", "()Landroid/view/View;", &[])?.l()?;
-        let rect = env.new_object("android/graphics/Rect", "()V", &[])?;
-        // On the screen, not the window.
-        env.call_method(&decor, "getWindowVisibleDisplayFrame", "(Landroid/graphics/Rect;)V", &[JValue::Object(&rect)])?;
-        let mut side = |name: &str| env.get_field(&rect, name, "I").and_then(|v| v.i());
-        let (l, t, r, b) = (side("left")?, side("top")?, side("right")?, side("bottom")?);
-        let at = env.new_int_array(2)?;
-        env.call_method(&decor, "getLocationOnScreen", "([I)V", &[JValue::Object(&at)])?;
-        let mut xy = [0i32; 2];
-        env.get_int_array_region(&at, 0, &mut xy)?;
-        Ok((l - xy[0], t - xy[1], r - xy[0], b - xy[1]))
-    })
+    let activity = activity().ok_or("no Android activity is known")?;
+    let r = activity.content_rect();
+    if r.right <= r.left || r.bottom <= r.top {
+        return Err("the activity has not laid out its content yet".into());
+    }
+    Ok((r.left, r.top, r.right, r.bottom))
 }

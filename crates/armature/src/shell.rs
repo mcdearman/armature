@@ -760,12 +760,8 @@ impl<A: App> Shell<A> {
                 }
             }
             Ok(_) => {}
-            Err(e) => {
-                if self.visible.is_none() {
-                    log::warn!("armature: cannot tell what covers the window: {e}");
-                    self.visible = Some((0, 0, i32::MAX, i32::MAX));
-                }
-            }
+            // Not laid out yet: the whole window, until it is.
+            Err(_) => {}
         }
         match self.look_until {
             Some(t) if t > now => Some((now + Duration::from_millis(100)).min(t)),

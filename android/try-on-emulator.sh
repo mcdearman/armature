@@ -16,11 +16,11 @@ adb shell am start -n "$name/android.app.NativeActivity"
 sleep 30
 timeout 40 adb exec-out screencap -p >tried/1-started.png 2>/dev/null
 echo "running after starting: $(timeout 20 adb shell pidof "$name")"
-# The counter's line sits under the title, 48 points in: points to pixels by the density.
+# The counter's line sits under the title, 48 points in and below the status bar: points to pixels by the density.
 density=$(adb shell wm density | sed -n 's/.*: *\([0-9]*\).*/\1/p' | tail -n 1)
 density=${density:-420}
 x=$(( 110 * density / 160 ))
-y=$(( 82 * density / 160 ))
+y=$(( 100 * density / 160 ))
 echo "density $density, tapping at $x,$y"
 adb shell input tap "$x" "$y"
 sleep 3
