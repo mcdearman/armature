@@ -42,6 +42,8 @@ pub use app::{App, Chrome, Decorations, Graphics, Proxy, Scheme, Style, Subscrip
 pub use core::{Align, Cx, CursorIcon, DrawCx, Element, EventCx, Length, Limits, Padding, ResizeEdge, Widget, WidgetId, WindowRequest};
 pub use event::{Event, Key, KeyEvent, Modifiers, PointerButton, Status};
 pub use menu::{with_app_entries, Menu, MenuEntry, Shortcut};
+#[cfg(target_os = "android")]
+pub use reactive::run_reactive_in;
 pub use reactive::{run_reactive, Driver, Elm, Inputs, Outputs, Reactive, Signal};
 pub use runtime::Ui;
 /// Behaviors and events: see [`Reactive`].
