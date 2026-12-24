@@ -27,6 +27,8 @@ pub mod document;
 mod event;
 mod menu;
 mod platform;
+#[cfg(all(unix, not(any(target_os = "macos", target_os = "android", target_os = "ios"))))]
+mod portal;
 mod reactive;
 mod runtime;
 mod shell;
