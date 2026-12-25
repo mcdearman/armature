@@ -1192,7 +1192,12 @@ impl<A: App> ApplicationHandler for Shell<A> {
                 gpu.config.height = size.height.max(1);
                 gpu.surface.configure(gpu.renderer.device(), &gpu.config);
                 self.ui.resize(Size::new(size.width as f32 / scale, size.height as f32 / scale));
-                self.ui.set_maximized(gpu.window.is_maximized());
+                // Not asked of a bare window, which is as big as the app says. To
+                // answer, macOS has it given a title bar for a moment, and with
+                // one a window is moved clear of the menu bar and the Dock: one
+                // over the whole screen was resized by the very question, which
+                // came again with each resize, for good.
+                self.ui.set_maximized(!self.ui.window_state().bare && gpu.window.is_maximized());
                 gpu.window.request_redraw();
                 self.blur_strength = None;
                 self.blur_attempts = 0;
