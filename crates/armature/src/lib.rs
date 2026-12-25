@@ -44,7 +44,7 @@ pub use reactive::{run_reactive, Driver, Elm, Inputs, Outputs, Reactive, Signal}
 pub use runtime::Ui;
 /// Behaviors and events: see [`Reactive`].
 pub use armature_frp as frp;
-pub use shell::{on_menu_chosen, run, Error};
+pub use shell::{can_place_windows, on_menu_chosen, run, Error};
 
 /// The graphics library everything here is drawn with, for an app that
 /// draws with the same device: see [`App::graphics`].

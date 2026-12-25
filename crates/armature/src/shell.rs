@@ -135,27 +135,34 @@ fn event_loop(_settings: &crate::app::WindowSettings) -> Result<EventLoop<()>, w
 fn event_loop(settings: &crate::app::WindowSettings) -> Result<EventLoop<()>, winit::error::EventLoopError> {
     use winit::platform::x11::EventLoopBuilderExtX11;
     let mut builder = EventLoop::builder();
-    let said = |name| std::env::var(name).ok().filter(|v| !v.is_empty());
-    let answers = |display: &str| x_socket(display).is_some_and(|at| std::os::unix::net::UnixStream::connect(at).is_ok());
-    if through_x(settings.placed, said("WAYLAND_DISPLAY").as_deref(), said("DISPLAY").as_deref(), answers) {
+    if settings.placed && wayland() && can_place_windows() {
         builder.with_x11();
     }
     builder.build()
 }
 
-/// Whether a window is to be opened through XWayland: one the app places, in
-/// a Wayland session that has an XWayland which `answers`. Asked first,
-/// since an event loop that cannot be made leaves no second try.
+/// Whether this is a Wayland session.
 #[cfg(all(unix, not(any(target_os = "macos", target_os = "android", target_os = "ios"))))]
-fn through_x(placed: bool, wayland: Option<&str>, display: Option<&str>, answers: impl Fn(&str) -> bool) -> bool {
-    placed && wayland.is_some() && display.is_some_and(|d| !d.is_empty() && answers(d))
+fn wayland() -> bool {
+    std::env::var_os("WAYLAND_DISPLAY").is_some_and(|v| !v.is_empty())
 }
 
-/// Where the X server for `display` listens on this computer.
+/// Whether an app can choose where its window goes here, as one that asks
+/// for [`crate::WindowSettings::placed`] has to: everywhere but in a Wayland session
+/// with no XWayland that lets the app in. An app of no use elsewhere asks
+/// before it opens.
+pub fn can_place_windows() -> bool {
+    #[cfg(all(unix, not(any(target_os = "macos", target_os = "android", target_os = "ios"))))]
+    // Asked by connecting as a window would, since an event loop that
+    // cannot be made there leaves no second try on Wayland.
+    return placeable(wayland(), || x11rb::connect(None).is_ok());
+    #[cfg(not(all(unix, not(any(target_os = "macos", target_os = "android", target_os = "ios")))))]
+    true
+}
+
 #[cfg(all(unix, not(any(target_os = "macos", target_os = "android", target_os = "ios"))))]
-fn x_socket(display: &str) -> Option<std::path::PathBuf> {
-    let number = display.strip_prefix(':')?.split('.').next()?;
-    number.parse::<u32>().ok().map(|n| format!("/tmp/.X11-unix/X{n}").into())
+fn placeable(wayland: bool, x_answers: impl FnOnce() -> bool) -> bool {
+    !wayland || x_answers()
 }
 
 /// Opens a window and runs `app` until it closes.
@@ -1412,24 +1419,12 @@ impl<A: App> ApplicationHandler for Shell<A> {
 
 #[cfg(all(test, unix, not(any(target_os = "macos", target_os = "android", target_os = "ios"))))]
 mod tests {
-    use super::through_x;
+    use super::placeable;
 
     #[test]
-    fn a_window_the_app_places_goes_through_xwayland_where_there_is_one() {
-        let there = |_: &str| true;
-        assert!(through_x(true, Some("wayland-0"), Some(":0"), there));
-        assert!(!through_x(false, Some("wayland-0"), Some(":0"), there), "any other window stays on Wayland");
-        assert!(!through_x(true, None, Some(":0"), there), "an X11 session needs nothing said");
-        assert!(!through_x(true, Some("wayland-0"), None, there), "no XWayland");
-        assert!(!through_x(true, Some("wayland-0"), Some(""), there));
-        assert!(!through_x(true, Some("wayland-0"), Some(":7"), |_| false), "or one that does not answer");
-    }
-
-    #[test]
-    fn a_display_is_found_by_its_number() {
-        assert_eq!(super::x_socket(":0"), Some("/tmp/.X11-unix/X0".into()));
-        assert_eq!(super::x_socket(":12.0"), Some("/tmp/.X11-unix/X12".into()));
-        assert_eq!(super::x_socket("elsewhere:0"), None, "over the network, which no session's XWayland is");
-        assert_eq!(super::x_socket("nonsense"), None);
+    fn a_window_can_be_placed_on_x_or_where_wayland_has_an_x_that_lets_it_in() {
+        assert!(placeable(false, || unreachable!("an X11 session is not asked")));
+        assert!(placeable(true, || true));
+        assert!(!placeable(true, || false));
     }
 }
