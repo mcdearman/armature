@@ -211,6 +211,7 @@ pub fn run<A: App>(app: A) -> Result<(), Error> {
         first: None,
         retry_at: None,
         owed: false,
+        titled: None,
         state: None,
         resizing: None,
         dropped: vec![],
@@ -294,6 +295,8 @@ struct Shell<A: App> {
     /// not the app has anything new: a window shown with its first frame
     /// lost would otherwise stay empty until something happened in it.
     owed: bool,
+    /// The title the window was last given.
+    titled: Option<String>,
     /// The app's window state as last applied to the window.
     state: Option<crate::app::WindowState>,
     /// An edge drag the framework is carrying out itself, where the platform cannot.
@@ -582,6 +585,7 @@ impl<A: App> Shell<A> {
         let mut renderer = made(making)?;
         renderer.set_text(text);
         startup_mark("renderer");
+        self.titled = None;
         self.gpu = Some(Gpu {
             renderer,
             surface,
@@ -731,8 +735,12 @@ impl<A: App> Shell<A> {
         self.sync_glass();
         let Some(gpu) = &self.gpu else { return };
         let title = self.ui.title();
-        if gpu.window.title() != title && step("title") {
+        // Compared with what was last set, not with what the window says: under
+        // Linux it says nothing, and setting the title wakes the event loop,
+        // which comes back here, so an idle app kept a processor core busy.
+        if self.titled.as_ref() != Some(&title) && step("title") {
             gpu.window.set_title(&title);
+            self.titled = Some(title);
         }
     }
 
