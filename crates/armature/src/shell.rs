@@ -125,6 +125,39 @@ pub fn on_menu_chosen(heard: impl Fn(&str) + Send + Sync + 'static) {
     let _ = OTHER_MENUS.set(Box::new(heard));
 }
 
+#[cfg(not(all(unix, not(any(target_os = "macos", target_os = "android", target_os = "ios")))))]
+fn event_loop(_settings: &crate::app::WindowSettings) -> Result<EventLoop<()>, winit::error::EventLoopError> {
+    EventLoop::new()
+}
+
+/// The event loop, on X11 in a Wayland session for a window the app places.
+#[cfg(all(unix, not(any(target_os = "macos", target_os = "android", target_os = "ios"))))]
+fn event_loop(settings: &crate::app::WindowSettings) -> Result<EventLoop<()>, winit::error::EventLoopError> {
+    use winit::platform::x11::EventLoopBuilderExtX11;
+    let mut builder = EventLoop::builder();
+    let said = |name| std::env::var(name).ok().filter(|v| !v.is_empty());
+    let answers = |display: &str| x_socket(display).is_some_and(|at| std::os::unix::net::UnixStream::connect(at).is_ok());
+    if through_x(settings.placed, said("WAYLAND_DISPLAY").as_deref(), said("DISPLAY").as_deref(), answers) {
+        builder.with_x11();
+    }
+    builder.build()
+}
+
+/// Whether a window is to be opened through XWayland: one the app places, in
+/// a Wayland session that has an XWayland which `answers`. Asked first,
+/// since an event loop that cannot be made leaves no second try.
+#[cfg(all(unix, not(any(target_os = "macos", target_os = "android", target_os = "ios"))))]
+fn through_x(placed: bool, wayland: Option<&str>, display: Option<&str>, answers: impl Fn(&str) -> bool) -> bool {
+    placed && wayland.is_some() && display.is_some_and(|d| !d.is_empty() && answers(d))
+}
+
+/// Where the X server for `display` listens on this computer.
+#[cfg(all(unix, not(any(target_os = "macos", target_os = "android", target_os = "ios"))))]
+fn x_socket(display: &str) -> Option<std::path::PathBuf> {
+    let number = display.strip_prefix(':')?.split('.').next()?;
+    number.parse::<u32>().ok().map(|n| format!("/tmp/.X11-unix/X{n}").into())
+}
+
 /// Opens a window and runs `app` until it closes.
 pub fn run<A: App>(app: A) -> Result<(), Error> {
     STARTUP.get_or_init(|| {
@@ -132,7 +165,8 @@ pub fn run<A: App>(app: A) -> Result<(), Error> {
         let out = std::fs::OpenOptions::new().create(true).append(true).open(path).ok()?;
         Some((Instant::now(), std::sync::Mutex::new(out)))
     });
-    let event_loop = EventLoop::new().map_err(Error::EventLoop)?;
+    let settings = app.window();
+    let event_loop = event_loop(&settings).map_err(Error::EventLoop)?;
     startup_mark("event loop");
     // The adapter is sought while the window is made and the fonts loaded.
     let plain = app.wanted_features(wgpu::Features::all()).is_empty();
@@ -143,7 +177,6 @@ pub fn run<A: App>(app: A) -> Result<(), Error> {
         startup_mark(&format!("adapter ({:?})", adapter.get_info().backend));
         Some((instance, adapter))
     });
-    let settings = app.window();
     let mut ui = Ui::new(app, settings.size, Scheme::Light);
     let waker = event_loop.create_proxy();
     ui.start(Arc::new(move || {
@@ -402,6 +435,13 @@ impl<A: App> Shell<A> {
             attrs = WindowAttributesExtWayland::with_name(attrs, id.clone(), id.clone());
             use winit::platform::x11::WindowAttributesExtX11;
             attrs = WindowAttributesExtX11::with_name(attrs, id.clone(), id.clone());
+        }
+        #[cfg(all(unix, not(target_os = "macos"), not(target_os = "android"), not(target_os = "ios")))]
+        if s.placed {
+            // Tiling window managers leave a dialog where it is put. (So they
+            // do a utility window, but others give that no keyboard as it opens.)
+            use winit::platform::x11::{WindowAttributesExtX11, WindowType};
+            attrs = attrs.with_x11_window_type(vec![WindowType::Dialog, WindowType::Normal]);
         }
         #[cfg(target_os = "macos")]
         {
@@ -718,6 +758,12 @@ impl<A: App> Shell<A> {
                 mark(if state.visible { "show" } else { "hide" });
                 self.shown_once |= state.visible;
                 gpu.window.set_visible(state.visible);
+                // To an X11 window manager a window shown again is a new one,
+                // and some choose its place afresh.
+                #[cfg(all(unix, not(any(target_os = "macos", target_os = "android", target_os = "ios"))))]
+                if let Some(p) = state.position.filter(|_| state.visible && self.settings.placed) {
+                    gpu.window.set_outer_position(winit::dpi::LogicalPosition::new(p.x as f64, p.y as f64));
+                }
                 // Hidden, it is to be drawn afresh before it is next seen.
                 if !state.visible {
                     self.unshown = cfg!(target_os = "windows");
@@ -1361,5 +1407,29 @@ impl<A: App> ApplicationHandler for Shell<A> {
             Some(t) => ControlFlow::WaitUntil(t),
             None => ControlFlow::Wait,
         });
+    }
+}
+
+#[cfg(all(test, unix, not(any(target_os = "macos", target_os = "android", target_os = "ios"))))]
+mod tests {
+    use super::through_x;
+
+    #[test]
+    fn a_window_the_app_places_goes_through_xwayland_where_there_is_one() {
+        let there = |_: &str| true;
+        assert!(through_x(true, Some("wayland-0"), Some(":0"), there));
+        assert!(!through_x(false, Some("wayland-0"), Some(":0"), there), "any other window stays on Wayland");
+        assert!(!through_x(true, None, Some(":0"), there), "an X11 session needs nothing said");
+        assert!(!through_x(true, Some("wayland-0"), None, there), "no XWayland");
+        assert!(!through_x(true, Some("wayland-0"), Some(""), there));
+        assert!(!through_x(true, Some("wayland-0"), Some(":7"), |_| false), "or one that does not answer");
+    }
+
+    #[test]
+    fn a_display_is_found_by_its_number() {
+        assert_eq!(super::x_socket(":0"), Some("/tmp/.X11-unix/X0".into()));
+        assert_eq!(super::x_socket(":12.0"), Some("/tmp/.X11-unix/X12".into()));
+        assert_eq!(super::x_socket("elsewhere:0"), None, "over the network, which no session's XWayland is");
+        assert_eq!(super::x_socket("nonsense"), None);
     }
 }
