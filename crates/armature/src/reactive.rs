@@ -73,6 +73,9 @@ pub struct Outputs<M> {
     pub app_menu: Behavior<Vec<MenuEntry<M>>>,
     /// Keys no widget took, worked out when one arrives.
     pub on_key: Box<dyn Fn(&KeyEvent) -> Option<M>>,
+    /// The paste shortcut was pressed with no text to paste: see
+    /// [`App::on_paste_without_text`].
+    pub on_paste_without_text: Box<dyn Fn() -> Option<M>>,
     /// Timers made as `App` subscriptions, for apps that came from one.
     /// A reactive app uses [`Event::every`] instead.
     pub subscriptions: Behavior<Vec<Subscription<M>>>,
@@ -100,6 +103,7 @@ impl<M: 'static> Outputs<M> {
             menus: Behavior::from_sample(Fresh(Vec::new)),
             app_menu: Behavior::from_sample(Fresh(Vec::new)),
             on_key: Box::new(|_| None),
+            on_paste_without_text: Box::new(|| None),
             subscriptions: Behavior::from_sample(Fresh(Vec::new)),
             window_state: Behavior::constant(WindowState::default()),
             keep_open: Behavior::constant(false),
@@ -319,6 +323,11 @@ impl<R: Reactive> App for Driver<R> {
         (self.out.on_key)(key).map(Signal::Ui)
     }
 
+    fn on_paste_without_text(&self) -> Option<Self::Message> {
+        self.now();
+        (self.out.on_paste_without_text)().map(Signal::Ui)
+    }
+
     fn adopt(&self, message: Box<dyn Any>) -> Option<Self::Message> {
         // What the app's own widgets defer arrives as the app's message.
         match message.downcast::<R::Message>() {
@@ -490,6 +499,7 @@ where
                 false
             });
         let k = state.clone();
+        let p = state.clone();
         let f = state.clone();
         let l = state.clone();
         let fr = state.clone();
@@ -502,6 +512,7 @@ where
             menus: state.map(|a| a.menus()),
             app_menu: state.map(|a| a.app_menu()),
             on_key: Box::new(move |key| k.with(|a| a.on_key(key))),
+            on_paste_without_text: Box::new(move || p.with(|a| a.on_paste_without_text())),
             subscriptions: state.map(|a| a.subscriptions()),
             window_state: state.map(|a| a.window_state()),
             keep_open: state.map(|a| a.on_close().is_some()),

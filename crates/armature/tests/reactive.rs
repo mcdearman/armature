@@ -66,6 +66,10 @@ impl App for Hud {
         Element::new(Overlay)
     }
 
+    fn on_paste_without_text(&self) -> Option<Msg> {
+        Some(Msg::Toggled)
+    }
+
     fn on_key(&self, key: &KeyEvent) -> Option<Msg> {
         (key.key == Key::F(1)).then_some(Msg::Toggled)
     }
@@ -107,6 +111,14 @@ fn an_app_run_through_the_adapter_is_the_same_app() {
 
 /// A reactive app: a square that slides to where the last click was, a
 /// count of clicks in the title, and a clock that ticks every second.
+#[test]
+fn a_paste_with_no_text_reaches_an_app_under_the_driver() {
+    let mut driver = Driver::new(Elm(Hud::default()));
+    let said = driver.on_paste_without_text().expect("the app has something to say to it");
+    App::update(&mut driver, said);
+    assert_eq!(driver.handle().with(|hud| hud.toggled), 1);
+}
+
 struct Slider;
 
 #[derive(Clone, Debug)]

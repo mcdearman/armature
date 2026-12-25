@@ -199,7 +199,8 @@ impl Limits {
 pub enum WindowRequest {
     /// Start a system drag of these files, so they can be dropped on other
     /// apps. Raise it while handling the pointer movement that began the
-    /// drag. Only macOS supports it so far.
+    /// drag. macOS and Windows support it; on Windows the request returns
+    /// only once the files have been let go.
     DragFiles(Vec<std::path::PathBuf>),
     Drag,
     Resize(ResizeEdge),
@@ -571,6 +572,13 @@ pub trait Widget<M> {
         false
     }
 
+    /// Whether what comes before this widget is out of the keyboard's
+    /// reach, as what is behind a dialog is: Tab then goes round what comes
+    /// after it, and never to what came before.
+    fn bars_focus(&self) -> bool {
+        false
+    }
+
     /// Preferred width, used by rows and columns to share space.
     fn width(&self) -> Length {
         Length::Shrink
@@ -712,6 +720,9 @@ pub trait Node {
 impl<M> Node for Element<M> {
     fn assign_ids(&mut self, parent: WidgetId, index: usize, pass: &mut IdPass) {
         self.id = parent.child(self.key.unwrap_or(index as u64 ^ 0x9e37_79b9_7f4a_7c15), self.type_id);
+        if self.widget.bars_focus() {
+            pass.focus_chain.clear();
+        }
         if self.widget.focusable() {
             pass.focus_chain.push(self.id);
         }
