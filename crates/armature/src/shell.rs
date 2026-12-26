@@ -125,6 +125,46 @@ pub fn on_menu_chosen(heard: impl Fn(&str) + Send + Sync + 'static) {
     let _ = OTHER_MENUS.set(Box::new(heard));
 }
 
+#[cfg(not(all(unix, not(any(target_os = "macos", target_os = "android", target_os = "ios")))))]
+fn event_loop(_settings: &crate::app::WindowSettings) -> Result<EventLoop<()>, winit::error::EventLoopError> {
+    EventLoop::new()
+}
+
+/// The event loop, on X11 in a Wayland session for a window the app places.
+#[cfg(all(unix, not(any(target_os = "macos", target_os = "android", target_os = "ios"))))]
+fn event_loop(settings: &crate::app::WindowSettings) -> Result<EventLoop<()>, winit::error::EventLoopError> {
+    use winit::platform::x11::EventLoopBuilderExtX11;
+    let mut builder = EventLoop::builder();
+    if settings.placed && wayland() && can_place_windows() {
+        builder.with_x11();
+    }
+    builder.build()
+}
+
+/// Whether this is a Wayland session.
+#[cfg(all(unix, not(any(target_os = "macos", target_os = "android", target_os = "ios"))))]
+fn wayland() -> bool {
+    std::env::var_os("WAYLAND_DISPLAY").is_some_and(|v| !v.is_empty())
+}
+
+/// Whether an app can choose where its window goes here, as one that asks
+/// for [`crate::WindowSettings::placed`] has to: everywhere but in a Wayland session
+/// with no XWayland that lets the app in. An app of no use elsewhere asks
+/// before it opens.
+pub fn can_place_windows() -> bool {
+    #[cfg(all(unix, not(any(target_os = "macos", target_os = "android", target_os = "ios"))))]
+    // Asked by connecting as a window would, since an event loop that
+    // cannot be made there leaves no second try on Wayland.
+    return placeable(wayland(), || x11rb::connect(None).is_ok());
+    #[cfg(not(all(unix, not(any(target_os = "macos", target_os = "android", target_os = "ios")))))]
+    true
+}
+
+#[cfg(all(unix, not(any(target_os = "macos", target_os = "android", target_os = "ios"))))]
+fn placeable(wayland: bool, x_answers: impl FnOnce() -> bool) -> bool {
+    !wayland || x_answers()
+}
+
 /// Opens a window and runs `app` until it closes.
 pub fn run<A: App>(app: A) -> Result<(), Error> {
     STARTUP.get_or_init(|| {
@@ -132,7 +172,8 @@ pub fn run<A: App>(app: A) -> Result<(), Error> {
         let out = std::fs::OpenOptions::new().create(true).append(true).open(path).ok()?;
         Some((Instant::now(), std::sync::Mutex::new(out)))
     });
-    let event_loop = EventLoop::new().map_err(Error::EventLoop)?;
+    let settings = app.window();
+    let event_loop = event_loop(&settings).map_err(Error::EventLoop)?;
     startup_mark("event loop");
     // The adapter is sought while the window is made and the fonts loaded.
     let plain = app.wanted_features(wgpu::Features::all()).is_empty();
@@ -143,7 +184,6 @@ pub fn run<A: App>(app: A) -> Result<(), Error> {
         startup_mark(&format!("adapter ({:?})", adapter.get_info().backend));
         Some((instance, adapter))
     });
-    let settings = app.window();
     let mut ui = Ui::new(app, settings.size, Scheme::Light);
     let waker = event_loop.create_proxy();
     ui.start(Arc::new(move || {
@@ -402,6 +442,13 @@ impl<A: App> Shell<A> {
             attrs = WindowAttributesExtWayland::with_name(attrs, id.clone(), id.clone());
             use winit::platform::x11::WindowAttributesExtX11;
             attrs = WindowAttributesExtX11::with_name(attrs, id.clone(), id.clone());
+        }
+        #[cfg(all(unix, not(target_os = "macos"), not(target_os = "android"), not(target_os = "ios")))]
+        if s.placed {
+            // Tiling window managers leave a dialog where it is put. (So they
+            // do a utility window, but others give that no keyboard as it opens.)
+            use winit::platform::x11::{WindowAttributesExtX11, WindowType};
+            attrs = attrs.with_x11_window_type(vec![WindowType::Dialog, WindowType::Normal]);
         }
         #[cfg(target_os = "macos")]
         {
@@ -718,6 +765,12 @@ impl<A: App> Shell<A> {
                 mark(if state.visible { "show" } else { "hide" });
                 self.shown_once |= state.visible;
                 gpu.window.set_visible(state.visible);
+                // To an X11 window manager a window shown again is a new one,
+                // and some choose its place afresh.
+                #[cfg(all(unix, not(any(target_os = "macos", target_os = "android", target_os = "ios"))))]
+                if let Some(p) = state.position.filter(|_| state.visible && self.settings.placed) {
+                    gpu.window.set_outer_position(winit::dpi::LogicalPosition::new(p.x as f64, p.y as f64));
+                }
                 // Hidden, it is to be drawn afresh before it is next seen.
                 if !state.visible {
                     self.unshown = cfg!(target_os = "windows");
@@ -1139,7 +1192,12 @@ impl<A: App> ApplicationHandler for Shell<A> {
                 gpu.config.height = size.height.max(1);
                 gpu.surface.configure(gpu.renderer.device(), &gpu.config);
                 self.ui.resize(Size::new(size.width as f32 / scale, size.height as f32 / scale));
-                self.ui.set_maximized(gpu.window.is_maximized());
+                // Not asked of a bare window, which is as big as the app says. To
+                // answer, macOS has it given a title bar for a moment, and with
+                // one a window is moved clear of the menu bar and the Dock: one
+                // over the whole screen was resized by the very question, which
+                // came again with each resize, for good.
+                self.ui.set_maximized(!self.ui.window_state().bare && gpu.window.is_maximized());
                 gpu.window.request_redraw();
                 self.blur_strength = None;
                 self.blur_attempts = 0;
@@ -1361,5 +1419,17 @@ impl<A: App> ApplicationHandler for Shell<A> {
             Some(t) => ControlFlow::WaitUntil(t),
             None => ControlFlow::Wait,
         });
+    }
+}
+
+#[cfg(all(test, unix, not(any(target_os = "macos", target_os = "android", target_os = "ios"))))]
+mod tests {
+    use super::placeable;
+
+    #[test]
+    fn a_window_can_be_placed_on_x_or_where_wayland_has_an_x_that_lets_it_in() {
+        assert!(placeable(false, || unreachable!("an X11 session is not asked")));
+        assert!(placeable(true, || true));
+        assert!(!placeable(true, || false));
     }
 }

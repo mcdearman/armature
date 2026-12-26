@@ -451,10 +451,16 @@ pub struct WindowSettings {
     /// shortcut or shows only a notice, and is not a thing to switch to.
     /// Windows only; elsewhere an app keeps out of the Dock in its own way.
     pub skip_taskbar: bool,
+    /// The app chooses where its window goes ([`WindowState::position`]) and
+    /// is of no use elsewhere, as one that slides in at the edge of the
+    /// screen. Wayland lets no app do that, so there the window is opened
+    /// through XWayland, where the session has it. Under X11 a tiling window
+    /// manager is asked to leave it floating.
+    pub placed: bool,
 }
 
 impl Default for WindowSettings {
     fn default() -> Self {
-        Self { size: Size::new(960.0, 640.0), min_size: Some(Size::new(360.0, 240.0)), decorations: Decorations::Custom, resizable: true, app_id: None, skip_taskbar: false }
+        Self { size: Size::new(960.0, 640.0), min_size: Some(Size::new(360.0, 240.0)), decorations: Decorations::Custom, resizable: true, app_id: None, skip_taskbar: false, placed: false }
     }
 }
